@@ -25,15 +25,38 @@ object TvUpdater {
     private const val AUTHORITY = "com.bilalgnd.saracapptv.provider"
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var checkedThisSession = false
+    private const val AUTO_CHECK_COOLDOWN_MS = 10L * 60L * 1000L
+    @Volatile private var lastCheckAtMs: Long = 0L
+    @Volatile private var checkInFlight: Boolean = false
+    @Volatile private var isDialogShowing: Boolean = false
+    @Volatile private var dismissedVersion: String? = null
 
     fun checkOnLaunch(activity: Activity) {
-        if (checkedThisSession) return
-        checkedThisSession = true
+        if (checkInFlight || isDialogShowing) return
+        dismissedVersion = null
+        check(activity, manual = false)
+    }
+
+    fun checkIfDue(activity: Activity) {
+        if (checkInFlight || isDialogShowing) return
+        if (System.currentTimeMillis() - lastCheckAtMs < AUTO_CHECK_COOLDOWN_MS) return
         check(activity, manual = false)
     }
 
     fun check(activity: Activity, manual: Boolean = true) {
+        synchronized(this) {
+            if (checkInFlight) return
+            checkInFlight = true
+            lastCheckAtMs = System.currentTimeMillis()
+        }
+        if (manual) {
+            dismissedVersion = null
+            mainHandler.post {
+                if (!activity.isFinishing && !activity.isDestroyed) {
+                    Toast.makeText(activity, "Güncelleme kontrol ediliyor...", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         executor.execute {
             try {
                 val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
@@ -78,6 +101,7 @@ object TvUpdater {
                     }
                 }
                 if (apkUrl.isNullOrBlank()) return@execute
+                if (!manual && remoteVersion == dismissedVersion) return@execute
 
                 mainHandler.post {
                     if (activity.isFinishing || activity.isDestroyed) return@post
@@ -85,6 +109,8 @@ object TvUpdater {
                 }
             } catch (_: Exception) {
                 if (manual) mainHandler.post { Toast.makeText(activity, "Bağlantı hatası: güncelleme kontrol edilemedi.", Toast.LENGTH_SHORT).show() }
+            } finally {
+                checkInFlight = false
             }
         }
     }
@@ -97,6 +123,8 @@ object TvUpdater {
         apkUrl: String,
         apkName: String
     ) {
+        if (isDialogShowing) return
+        isDialogShowing = true
         val summary = buildString {
             append("Mevcut sürüm: v$currentVersion\nYeni sürüm: v$remoteVersion")
             if (notes.isNotBlank()) {
@@ -119,7 +147,12 @@ object TvUpdater {
                 }
                 downloadAndInstall(activity, apkUrl, apkName)
             }
-            .setNegativeButton("Sonra", null)
+            .setNegativeButton("Sonra") { _, _ ->
+                dismissedVersion = remoteVersion
+            }
+            .setOnDismissListener {
+                isDialogShowing = false
+            }
             .show()
     }
 

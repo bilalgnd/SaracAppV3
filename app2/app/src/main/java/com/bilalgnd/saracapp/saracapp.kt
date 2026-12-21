@@ -1073,6 +1073,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        AppUpdater.checkIfDue(this)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -2839,13 +2844,13 @@ fun SiparisBottomSheet(
     val seciliOdemeler = remember { mutableStateMapOf<String, Boolean>() }
     val seciliIcecekler = remember { mutableStateMapOf<String, Boolean>() }
     val icecekAdetleri = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(urun) { icecekMenusu.forEach { icecekAdetleri[it.ad] = 1 } }
+    LaunchedEffect(urun) { icecekMenusu.forEachIndexed { idx, ic -> icecekAdetleri["${idx}_${ic.ad}"] = 1 } }
 
     val ekstralarFiyati = urunAyarlari.sumOf { ayar ->
         ayar.seciliUcretliEkstralar.filter { it.value }.keys.sumOf { (ucretliEkstralar[it] ?: 70) }
     }
     val anlikBirimFiyat = urunAyarlari.sumOf { it.seciliGramaj?.fiyat ?: 0 }
-    val toplamTutar = anlikBirimFiyat + ekstralarFiyati + icecekMenusu.filter { seciliIcecekler[it.ad] == true }.sumOf { ((it.secenekler?.firstOrNull()?.fiyat ?: 0) * (icecekAdetleri[it.ad] ?: 1)) }
+    val toplamTutar = anlikBirimFiyat + ekstralarFiyati + icecekMenusu.mapIndexed { idx, ic -> val k = "${idx}_${ic.ad}"; if (seciliIcecekler[k] == true) (ic.secenekler?.firstOrNull()?.fiyat ?: 0) * (icecekAdetleri[k] ?: 1) else 0 }.sum()
 
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
@@ -3020,9 +3025,10 @@ fun SiparisBottomSheet(
                     }
                 }
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides fastLongPressConfig) {
-                    FlowRow(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = 5) {
-                        icecekMenusu.forEach { ic ->
-                            val miktar = if (seciliIcecekler[ic.ad] == true) (icecekAdetleri[ic.ad] ?: 1) else 0
+                    FlowRow(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp), maxItemsInEachRow = 5) {
+                        icecekMenusu.forEachIndexed { idx, ic ->
+                            val icKey = "${idx}_${ic.ad}"
+                            val miktar = if (seciliIcecekler[icKey] == true) (icecekAdetleri[icKey] ?: 1) else 0
                             Box(contentAlignment = Alignment.TopEnd) {
                                 val n = ic.ad.lowercase(java.util.Locale("tr", "TR"))
                                 val hardcodedColor = when {
@@ -3049,20 +3055,20 @@ fun SiparisBottomSheet(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 if (miktar == 0) {
-                                                    seciliIcecekler[ic.ad] = true
-                                                    icecekAdetleri[ic.ad] = 1
+                                                    seciliIcecekler[icKey] = true
+                                                    icecekAdetleri[icKey] = 1
                                                 } else {
-                                                    icecekAdetleri[ic.ad] = miktar + 1
+                                                    icecekAdetleri[icKey] = miktar + 1
                                                 }
                                             },
                                             onLongClick = {
                                                 if (miktar > 0) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     if (miktar == 1) {
-                                                        seciliIcecekler[ic.ad] = false
-                                                        icecekAdetleri[ic.ad] = 1
+                                                        seciliIcecekler[icKey] = false
+                                                        icecekAdetleri[icKey] = 1
                                                     } else {
-                                                        icecekAdetleri[ic.ad] = miktar - 1
+                                                        icecekAdetleri[icKey] = miktar - 1
                                                     }
                                                 }
                                             }
@@ -3114,7 +3120,7 @@ fun SiparisBottomSheet(
 
                         kalemler.add(SiparisKalemi(urun.ad, (ayar.seciliGramaj?.gramaj ?: "Standart"), birimFiyat, notMetni))
                     }
-                    icecekMenusu.forEachIndexed { _, ic -> if (seciliIcecekler[ic.ad] == true) { val icAdet = icecekAdetleri[ic.ad] ?: 1; repeat(icAdet) { kalemler.add(SiparisKalemi(ic.ad, "Standart", (ic.secenekler?.firstOrNull()?.fiyat ?: 0), "")) } } }
+                    icecekMenusu.forEachIndexed { idx, ic -> val icKey = "${idx}_${ic.ad}"; if (seciliIcecekler[icKey] == true) { val icAdet = icecekAdetleri[icKey] ?: 1; repeat(icAdet) { kalemler.add(SiparisKalemi(ic.ad, "Standart", (ic.secenekler?.firstOrNull()?.fiyat ?: 0), "")) } } }
                     onSiparisEkle(musteriAdi, kalemler)
                 }, modifier = Modifier.fillMaxWidth().height(64.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF54E4E)), shape = RoundedCornerShape(16.dp)
             ) { Text("Sepete Ekle - TOPLAM: $toplamTutar ₺", color = Color.Black, fontWeight = FontWeight.Black, fontSize = 20.sp) }

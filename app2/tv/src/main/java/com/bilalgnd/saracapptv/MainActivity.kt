@@ -77,6 +77,7 @@ class MainActivity : Activity() {
     private var btnConnectLocal: Button? = null
     private var btnScanLocal: Button? = null
     private var btnStartQrPair: Button? = null
+    private var btnCheckUpdate: Button? = null
     private var btnSkipPairing: Button? = null
     private var qrFrame: FrameLayout? = null
     private var qrImageView: ImageView? = null
@@ -134,6 +135,7 @@ class MainActivity : Activity() {
             try {
                 window.decorView?.post { hideSystemUI() }
             } catch (_: Throwable) {}
+            TvUpdater.checkIfDue(this)
         }
     }
 
@@ -154,6 +156,7 @@ class MainActivity : Activity() {
         btnConnectLocal = findViewById(R.id.btnConnectLocal)
         btnScanLocal = findViewById(R.id.btnScanLocal)
         btnStartQrPair = findViewById(R.id.btnStartQrPair)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
         btnSkipPairing = findViewById(R.id.btnSkipPairing)
         qrFrame = findViewById(R.id.qrFrame)
         qrImageView = findViewById(R.id.qrImageView)
@@ -220,6 +223,10 @@ class MainActivity : Activity() {
 
         btnStartQrPair?.setOnClickListener {
             startLocalQrPairingFlow()
+        }
+
+        btnCheckUpdate?.setOnClickListener {
+            TvUpdater.check(this, manual = true)
         }
 
         btnSkipPairing?.setOnClickListener {
@@ -582,6 +589,9 @@ class MainActivity : Activity() {
                 val cloudOnline = checkUrlReachable(cloudHealthUrl)
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
+                    if (cloudOnline) {
+                        TvUpdater.checkIfDue(this)
+                    }
                     if (cloudOnline && isUsingLocalFailover) {
                         isUsingLocalFailover = false
                         triedCloudFallback = false

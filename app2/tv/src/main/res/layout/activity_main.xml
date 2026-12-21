@@ -249,6 +249,18 @@
                         android:textStyle="bold" />
 
                     <Button
+                        android:id="@+id/btnCheckUpdate"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="#7C3AED"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Güncelleme Kontrol Et"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold" />
+
+                    <Button
                         android:id="@+id/btnSkipPairing"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

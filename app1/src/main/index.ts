@@ -1519,6 +1519,9 @@ app.on('will-quit', () => {
 
 export async function addAndSyncOrder(newOrder: any) {
   try {
+    // Always pull the latest active orders from cloud before checking duplicates or prepending
+    await fetchCloudOrders();
+
     const newId = String(newOrder.id || '');
     const newPkgId = String(newOrder.packageId || '');
     const newOrderNum = String(newOrder.orderNumber || newOrder.order_id || '');
@@ -1545,6 +1548,8 @@ export async function addAndSyncOrder(newOrder: any) {
           masa_no: existing.masa_no || newOrder.masa_no,
           time: existing.time || newOrder.time
         };
+        saveJson(storePaths.orders, activeOrders);
+        broadcastToLocalClients(activeOrders);
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
         }
@@ -1570,9 +1575,11 @@ export async function addAndSyncOrder(newOrder: any) {
     }
 
     activeOrders = [newOrder, ...activeOrders];
+    saveJson(storePaths.orders, activeOrders);
+    broadcastToLocalClients(activeOrders);
     // Ana ekrana da haber ver
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('server-event', { action: 'request_update' });
+      mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
       mainWindow.webContents.send('ocr-success', { message: 'Sipariş başarıyla ayrıştırıldı ve eklendi.' });
     }
     await axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, {

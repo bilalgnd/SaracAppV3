@@ -394,6 +394,8 @@
         #spotifyFullScreen {
             position: fixed;
             top: 0; left: 0; right: 0; bottom: 0;
+            height: 100vh;
+            height: 100dvh;
             z-index: 1000;
             display: none;
             flex-direction: column;
@@ -401,7 +403,8 @@
             font-family: 'Segoe UI', Tahoma, sans-serif;
             background-color: #000000;
             overflow: hidden;
-            padding: 40px 60px;
+            padding: clamp(16px, 3.2vh, 36px) clamp(24px, 4vw, 56px);
+            gap: clamp(10px, 2vh, 24px);
             box-sizing: border-box;
         }
 
@@ -442,6 +445,7 @@
             justify-content: space-between;
             align-items: flex-start;
             width: 100%;
+            flex-shrink: 0;
         }
 
         .sp-fs-source {
@@ -450,7 +454,7 @@
             gap: 15px;
         }
         .sp-fs-source-icon {
-            width: 40px; height: 40px;
+            width: clamp(30px, 4.5vh, 40px); height: clamp(30px, 4.5vh, 40px);
             background-color: white;
             border-radius: 50%;
             display: flex; align-items: center; justify-content: center;
@@ -476,8 +480,8 @@
             gap: 15px;
         }
         #spFsNextCover {
-            width: 48px;
-            height: 48px;
+            width: clamp(34px, 5.5vh, 48px);
+            height: clamp(34px, 5.5vh, 48px);
             background-color: #282828;
             object-fit: cover;
             border: 1px solid #333;
@@ -503,19 +507,24 @@
 
         .sp-fs-main {
             display: flex;
-            flex: 1;
+            flex: 1 1 auto;
+            min-height: 0;
+            width: 100%;
             align-items: center;
             justify-content: flex-start;
-            padding: 0 40px;
-            gap: 60px;
+            padding: 0 clamp(8px, 2.5vw, 40px);
+            gap: clamp(20px, 4vw, 60px);
+            box-sizing: border-box;
         }
         
         #spFsCover {
-            width: 360px;
-            height: 360px;
+            width: clamp(150px, min(40vh, 28vw), 340px);
+            height: clamp(150px, min(40vh, 28vw), 340px);
+            flex-shrink: 0;
             object-fit: cover;
             box-shadow: 0 10px 40px rgba(0,0,0,0.6);
             border: 1px solid #333;
+            border-radius: 8px;
         }
         
         .sp-fs-trackinfo {
@@ -523,9 +532,10 @@
             flex-direction: column;
             justify-content: center;
             flex: 1;
+            min-width: 0;
         }
         #spFsTitle {
-            font-size: 64px;
+            font-size: clamp(26px, min(6vh, 4.5vw), 60px);
             font-weight: 900;
             margin: 0 0 10px 0;
             line-height: 1.1;
@@ -536,29 +546,38 @@
             overflow: hidden;
         }
         #spFsArtist {
-            font-size: 28px;
+            font-size: clamp(16px, min(2.8vh, 2.2vw), 26px);
             color: #b3b3b3;
             margin: 0;
             font-weight: 500;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .sp-fs-bottom {
+            flex-shrink: 0;
             width: 100%;
+            box-sizing: border-box;
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding-bottom: 20px;
+            padding-bottom: clamp(4px, 1vh, 14px);
         }
 
         .sp-fs-controls {
             display: flex;
             align-items: center;
-            gap: 30px;
-            margin-bottom: 20px;
+            gap: clamp(18px, 2.5vw, 30px);
+            margin-bottom: clamp(10px, 1.8vh, 18px);
+        }
+        .sp-fs-controls > svg {
+            width: clamp(20px, 3.2vh, 28px);
+            height: clamp(20px, 3.2vh, 28px);
         }
         .sp-fs-play {
-            width: 64px;
-            height: 64px;
+            width: clamp(44px, 7vh, 62px);
+            height: clamp(44px, 7vh, 62px);
             border-radius: 50%;
             background-color: #121212;
             display: flex;
@@ -567,32 +586,37 @@
         }
         .sp-fs-play svg {
             fill: white;
-            width: 28px;
-            height: 28px;
+            width: clamp(20px, 3.4vh, 28px);
+            height: clamp(20px, 3.4vh, 28px);
         }
 
         .sp-fs-progress-container {
             display: flex;
             align-items: center;
             width: 100%;
-            gap: 15px;
+            box-sizing: border-box;
+            gap: clamp(10px, 1.5vw, 15px);
         }
         .sp-fs-time {
-            font-size: 14px;
+            font-size: clamp(12px, 1.8vh, 15px);
             color: #b3b3b3;
             font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+            white-space: nowrap;
         }
         .sp-fs-bar-bg {
-            flex: 1;
-            height: 4px;
-            background-color: #333;
-            border-radius: 2px;
+            flex: 1 1 auto;
+            min-width: 0;
+            height: clamp(5px, 0.7vh, 7px);
+            background-color: rgba(255,255,255,0.25);
+            border-radius: 999px;
+            overflow: hidden;
         }
         #spFsBarFg {
             height: 100%;
             background-color: white;
             width: 0%;
-            border-radius: 2px;
+            border-radius: 999px;
             transition: width 0.1s linear;
         }
 
