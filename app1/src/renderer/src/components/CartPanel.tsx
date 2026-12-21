@@ -23,9 +23,16 @@ export default function CartPanel() {
     
     let finalCustomerName = customerName.trim()
     if (!finalCustomerName) {
-      let no = 1;
-      while (orders.some(o => o.customer_name === `Masa ${no}`)) no++;
-      finalCustomerName = `Masa ${no}`;
+      const todayKey = `sarac_last_masa_${new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Istanbul' })}`
+      const savedNo = Number(localStorage.getItem(todayKey)) || 0
+      const maxActiveNo = orders.reduce((max, o) => {
+        const m = /^Masa (\d+)$/.exec(String(o?.customer_name || '').trim())
+        return m ? Math.max(max, Number(m[1])) : max
+      }, 0)
+      let no = Math.max(savedNo, maxActiveNo) + 1
+      while (orders.some(o => o.customer_name === `Masa ${no}`)) no++
+      localStorage.setItem(todayKey, String(no))
+      finalCustomerName = `Masa ${no}`
     }
 
     const newOrder: Order = {

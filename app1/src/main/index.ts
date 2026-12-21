@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, globalShortcut, dialog } from 'electron'
 import { join } from 'path'
-import { startTrendyolService, setTrendyolCallbacks, getTrendyolStatus, testTrendyolConnection, triggerTrendyolPoll, getTrendyolStoreStatus, updateTrendyolStoreStatus, blockTrendyolOrder } from './trendyolService'
+import { startTrendyolService, setTrendyolCallbacks, getTrendyolStatus, testTrendyolConnection, triggerTrendyolPoll, getTrendyolStoreStatus, updateTrendyolStoreStatus, updateTrendyolOrderStatus, blockTrendyolOrder } from './trendyolService'
 import { startYemeksepetiService } from './yemeksepetiService'
 import * as fs from 'fs'
 // --- SUPPRESS PDFJS CANVAS WARNINGS ---
@@ -74,8 +74,8 @@ axios.interceptors.request.use((config) => {
   return config;
 });
 
-const CLOUD_URL = 'https://hub.bilalgnd.shop/sarac'
-const WS_URL = 'wss://hub.bilalgnd.shop/sarac/ws'
+const CLOUD_URL = 'https://sarac.bilalgnd.shop'
+const WS_URL = 'wss://sarac.bilalgnd.shop/ws'
 
 let activeOrders: any[] = []
 let fullMenu: any = null
@@ -433,8 +433,16 @@ function connectWebSocket() {
         if (parsed.action === 'orders_update') {
           if (Array.isArray(parsed.data)) {
             const mergedMap = new Map<string, any>();
-            parsed.data.forEach((o: any) => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
             activeOrders.forEach(o => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
+            parsed.data.forEach((o: any) => {
+              if (!o?.customer_name) return;
+              const existing = mergedMap.get(o.customer_name);
+              const localTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
+              const cloudTs = o?.updatedAt ? Date.parse(o.updatedAt) : 0;
+              if (!existing || !localTs || isNaN(localTs) || (!isNaN(cloudTs) && cloudTs >= localTs)) {
+                mergedMap.set(o.customer_name, o);
+              }
+            });
             activeOrders = Array.from(mergedMap.values());
             saveJson(storePaths.orders, activeOrders);
             broadcastToLocalClients(activeOrders);
@@ -470,8 +478,16 @@ function connectWebSocket() {
       } else if (Array.isArray(parsed)) {
         // It's the active orders array from WS
         const mergedMap = new Map<string, any>();
-        parsed.forEach((o: any) => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
         activeOrders.forEach(o => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
+        parsed.forEach((o: any) => {
+          if (!o?.customer_name) return;
+          const existing = mergedMap.get(o.customer_name);
+          const localTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
+          const cloudTs = o?.updatedAt ? Date.parse(o.updatedAt) : 0;
+          if (!existing || !localTs || isNaN(localTs) || (!isNaN(cloudTs) && cloudTs >= localTs)) {
+            mergedMap.set(o.customer_name, o);
+          }
+        });
         activeOrders = Array.from(mergedMap.values());
         saveJson(storePaths.orders, activeOrders)
         broadcastToLocalClients(activeOrders)
@@ -575,8 +591,16 @@ function startLocalApi() {
       if (!data) return res.status(400).json({ error: 'Invalid order data' });
       let cname = data.customer_name ? data.customer_name.trim() : '';
       if (!cname || cname === 'Masa' || cname === 'Yeni Adisyon' || cname === 'YeniSiparis' || cname === 'Yeni Siparis' || cname.startsWith('Sıra ')) {
-        let no = 1;
+        const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Istanbul' });
+        const maxActiveNo = (activeOrders || []).reduce((max, o) => {
+          const m = /^Masa (\d+)$/.exec(String(o?.customer_name || '').trim());
+          return m ? Math.max(max, Number(m[1])) : max;
+        }, 0);
+        const seqState = (global as any).__saracMasaSeq || { date: todayStr, last: 0 };
+        const baseLast = seqState.date === todayStr ? Number(seqState.last || 0) : 0;
+        let no = Math.max(baseLast, maxActiveNo) + 1;
         while (activeOrders.some(o => o.customer_name === `Masa ${no}`)) no++;
+        (global as any).__saracMasaSeq = { date: todayStr, last: no };
         cname = `Masa ${no}`;
       }
       const isExplicitUpdate = Boolean(data.is_updated || data.isUpdate || data.edit);
@@ -1100,13 +1124,8 @@ app.whenReady().then(() => {
         }
       }
 
-      // Send to cloud backend
-      const headers: any = {};
-      if (systemSettings.API_TOKEN) {
-        headers['Authorization'] = `Bearer ${systemSettings.API_TOKEN}`;
-      }
-      const res = await axios.post(`${CLOUD_URL}/api/tgo/order/status`, { packageId: pId, statusType }, { headers, timeout: 8000 });
-      return res.data || { success: true };
+      // Send directly to Trendyol GO API (api.tgoapis.com)
+      return await updateTrendyolOrderStatus(pId, statusType);
     } catch (err: any) {
       console.error('[App1] update-tgo-order-status error:', err.message);
       return { success: true, localOnly: true, error: err.response?.data?.error || err.message };

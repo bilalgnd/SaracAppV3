@@ -5,9 +5,9 @@
     android:background="#080A0F"
     android:keepScreenOn="true">
 
-    <!-- Primary Kiosk WebView -->
-    <WebView
-        android:id="@+id/webView"
+    <!-- Dynamic WebView container (created safely at runtime) -->
+    <FrameLayout
+        android:id="@+id/webViewContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
@@ -18,11 +18,13 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
         android:layout_margin="16dp"
-        android:background="#99111827"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="6dp"
-        android:orientation="horizontal"
+        android:background="#B3111827"
         android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="14dp"
+        android:paddingTop="6dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="6dp"
         android:visibility="visible">
 
         <View
@@ -35,19 +37,20 @@
             android:id="@+id/statusText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginLeft="8dp"
             android:layout_marginStart="8dp"
-            android:text="Bulut (Online)"
+            android:fontFamily="sans-serif-medium"
+            android:text="Bağlanıyor..."
             android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:fontFamily="sans-serif-medium" />
+            android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- QR Pairing Fullscreen Overlay -->
+    <!-- WebView Fallback / Diagnostic Overlay -->
     <LinearLayout
-        android:id="@+id/pairingOverlay"
+        android:id="@+id/errorOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#F0080A0F"
+        android:background="#F5080A0F"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="32dp"
@@ -56,52 +59,246 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Saraç TV Sipariş Ekranı"
+            android:text="WebView Başlatılamadı"
             android:textColor="#FFFFFF"
-            android:textSize="32sp"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtErrorDetail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:maxWidth="700dp"
+            android:text="Bu cihazda Android System WebView eksik veya başlatılamadı."
+            android:textColor="#FCA5A5"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnRetryWebView"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="#D84315"
+                android:focusable="true"
+                android:paddingLeft="20dp"
+                android:paddingTop="10dp"
+                android:paddingRight="20dp"
+                android:paddingBottom="10dp"
+                android:text="Tekrar Dene"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnOpenExternalBrowser"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="12dp"
+                android:layout_marginStart="12dp"
+                android:background="#1D4ED8"
+                android:focusable="true"
+                android:paddingLeft="20dp"
+                android:paddingTop="10dp"
+                android:paddingRight="20dp"
+                android:paddingBottom="10dp"
+                android:text="TV Tarayıcısında Aç"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnErrorOpenSettings"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="12dp"
+                android:layout_marginStart="12dp"
+                android:background="#374151"
+                android:focusable="true"
+                android:paddingLeft="20dp"
+                android:paddingTop="10dp"
+                android:paddingRight="20dp"
+                android:paddingBottom="10dp"
+                android:text="Bağlantı Ayarları"
+                android:textColor="#E5E7EB"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- TV Connection & Pairing Menu Overlay (MENU / SETTINGS / INFO key) -->
+    <LinearLayout
+        android:id="@+id/pairingOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#F2080A0F"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Saraç TV Bağlantı &amp; Eşleşme Menüsü"
+            android:textColor="#FFFFFF"
+            android:textSize="26sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Telefonunuzdaki SaraçApp uygulamasını açıp kamerayla bu QR kodu okutun."
+            android:layout_marginTop="4dp"
+            android:text="Kumandadan MENÜ / AYARLAR tuşuna basarak bu ekranı istediğiniz zaman açabilirsiniz."
             android:textColor="#9CA3AF"
-            android:textSize="18sp" />
+            android:textSize="13sp" />
 
-        <FrameLayout
-            android:layout_width="260dp"
-            android:layout_height="260dp"
-            android:layout_marginTop="24dp"
-            android:background="#FFFFFF"
-            android:padding="12dp">
-
-            <ImageView
-                android:id="@+id/qrImageView"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:scaleType="fitCenter" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/txtPairCode"
-            android:layout_width="wrap_content"
+        <ScrollView
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Oturum Kodu: ------"
-            android:textColor="#F59E0B"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+            android:fillViewport="true">
 
-        <Button
-            android:id="@+id/btnSkipPairing"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:backgroundTint="#374151"
-            android:text="Eşleşmeyi Atla / Doğrudan Başlat"
-            android:textColor="#E5E7EB"
-            android:focusable="true" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <!-- Left column: Connection controls -->
+                <LinearLayout
+                    android:layout_width="420dp"
+                    android:layout_height="wrap_content"
+                    android:background="#151923"
+                    android:orientation="vertical"
+                    android:padding="20dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Kasa Yerel IP Adresi (Opsiyonel)"
+                        android:textColor="#D1D5DB"
+                        android:textSize="13sp" />
+
+                    <EditText
+                        android:id="@+id/edtKasaIp"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="#1F2937"
+                        android:focusable="true"
+                        android:hint="Örn: 192.168.1.35"
+                        android:imeOptions="actionDone"
+                        android:inputType="textUri"
+                        android:padding="10dp"
+                        android:singleLine="true"
+                        android:textColor="#FFFFFF"
+                        android:textColorHint="#6B7280"
+                        android:textSize="15sp" />
+
+                    <Button
+                        android:id="@+id/btnConnectCloud"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:background="#059669"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Bulut Ekranı Aç (sarac.bilalgnd.shop)"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnConnectLocal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="#2563EB"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Yerel Kasaya Bağlan (:3005)"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnScanLocal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="#D97706"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Ağda Kasayı Otomatik Tara"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnStartQrPair"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="#4B5563"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Yerel Kasa ile QR Eşleştir"
+                        android:textColor="#FFFFFF"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnSkipPairing"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="#374151"
+                        android:focusable="true"
+                        android:padding="10dp"
+                        android:text="Kapat / Ekrana Dön"
+                        android:textColor="#E5E7EB"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Right column: QR code box (shown on demand) -->
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="24dp"
+                    android:layout_marginStart="24dp"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <FrameLayout
+                        android:id="@+id/qrFrame"
+                        android:layout_width="220dp"
+                        android:layout_height="220dp"
+                        android:background="#FFFFFF"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <ImageView
+                            android:id="@+id/qrImageView"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="fitCenter" />
+                    </FrameLayout>
+
+                    <TextView
+                        android:id="@+id/txtPairCode"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:maxWidth="240dp"
+                        android:gravity="center"
+                        android:text=""
+                        android:textColor="#F59E0B"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
 </FrameLayout>

@@ -160,6 +160,15 @@ async function printViaElectron(
       }
     }
 
+    const nowDate = new Date()
+    const monthsTr = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık']
+    const datePrefix = `${nowDate.getDate()} ${monthsTr[nowDate.getMonth()]}`
+    const rawTime = (time || '').trim() || `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`
+    const displayTime = rawTime.includes(',') || /[a-zA-ZçğıöşüÇĞİÖŞÜ]/.test(rawTime) ? rawTime : `${datePrefix}, ${rawTime}`
+
+    const trimmedCustomer = (customerName || '').trim()
+    const masaLabel = /^masa\b/i.test(trimmedCustomer) ? trimmedCustomer : `Masa: ${trimmedCustomer}`
+
     // HTML optimized for Thermal OS Drivers (58mm or 80mm)
     let html = `
       <!DOCTYPE html>
@@ -171,6 +180,7 @@ async function printViaElectron(
           body {
             font-family: 'Courier New', Courier, monospace;
             font-size: ${baseFontSize}px;
+            font-weight: 600;
             color: black;
             margin: 0;
             padding: 5px;
@@ -186,8 +196,9 @@ async function printViaElectron(
           .sub {
             text-align: center;
             font-size: ${baseFontSize - 2}px;
+            font-weight: 600;
             margin-bottom: 6px;
-            color: #222;
+            color: black;
           }
           hr {
             border: none;
@@ -204,13 +215,13 @@ async function printViaElectron(
         <h1>${escapeHtml(receiptTitle)}</h1>
         ${subheader ? `<div class="sub">${escapeHtml(subheader)}</div>` : ''}
         <hr/>
-        <div class="flex">
-          <span>Tarih: ${escapeHtml(time)}</span>
+        <div class="flex" style="font-weight: bold;">
+          <span>Tarih: ${escapeHtml(displayTime)}</span>
           ${showOrderNo && orderNo ? `<span><b>${escapeHtml(orderNo)}</b></span>` : ''}
         </div>
-        <div style="font-size: ${baseFontSize + 2}px; font-weight: bold; margin-top: 2px;">Masa: ${escapeHtml(customerName)}</div>
-        ${showWaiter && waiterName ? `<div style="font-size: ${baseFontSize - 1}px; color: #333;">Garson: ${escapeHtml(waiterName)}</div>` : ''}
-        ${orderNote ? `<div style="margin-top: 4px; font-size: ${baseFontSize}px; white-space: pre-wrap; font-weight: bold;">NOT: ${escapeHtml(orderNote)}</div>` : ''}
+        <div style="font-size: ${baseFontSize + 2}px; font-weight: bold; margin-top: 2px;">${escapeHtml(masaLabel)}</div>
+        ${showWaiter && waiterName ? `<div style="font-size: ${baseFontSize}px; font-weight: bold; color: black;">Garson: ${escapeHtml(waiterName)}</div>` : ''}
+        ${orderNote ? `<div style="margin-top: 4px; font-size: ${baseFontSize}px; white-space: pre-wrap; font-weight: bold; color: black;">NOT: ${escapeHtml(orderNote)}</div>` : ''}
         <hr/>
     `
 
@@ -234,7 +245,7 @@ async function printViaElectron(
       </div>`
       if (k.notes) {
         const noteStr = k.notes.toUpperCase().startsWith("NOT:") ? k.notes : `NOT: ${k.notes}`
-        html += `<div style="margin-left: 8px; font-size: ${baseFontSize - 1}px; white-space: pre-wrap;">${escapeHtml(noteStr)}</div>`
+        html += `<div style="margin-left: 8px; font-size: ${baseFontSize}px; font-weight: bold; color: black; white-space: pre-wrap;">${escapeHtml(noteStr)}</div>`
       }
     })
 

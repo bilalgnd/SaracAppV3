@@ -194,14 +194,14 @@ export function getTrendyolApiUrl(supplierId: string): string {
     let url = customUrl.trim();
     // If user mistakenly entered the E-Commerce (OMS) URL instead of Trendyol Yemek (TGO) API:
     if (url.includes('api.trendyol.com/integration')) {
-      return `https://api.tgoapis.com/integrator/order/meal/suppliers/${supplierId}/packages?packageStatuses=Created,Approved,Preparing,Picking&size=50`;
+      return `https://api.tgoapis.com/integrator/order/meal/suppliers/${supplierId}/packages?packageStatuses=Created,Approved,Preparing,Picking,Invoiced,Shipped,Delivered,Cancelled&size=50`;
     }
     if (url.includes('{supplierId}')) {
       url = url.replace('{supplierId}', supplierId);
     }
     return url;
   }
-  return `https://api.tgoapis.com/integrator/order/meal/suppliers/${supplierId}/packages?packageStatuses=Created,Approved,Preparing,Picking&size=50`;
+  return `https://api.tgoapis.com/integrator/order/meal/suppliers/${supplierId}/packages?packageStatuses=Created,Approved,Preparing,Picking,Invoiced,Shipped,Delivered,Cancelled&size=50`;
 }
 
 function transformTrendyolOrder(rawData: any): any {
@@ -625,6 +625,66 @@ export async function updateTrendyolStoreStatus(newStatus: 'OPEN' | 'CLOSED'): P
       success: false,
       message: `Güncelleme Başarısız! (HTTP ${statusCode || 'Hata'}): ${errDesc}`
     };
+  }
+}
+
+export async function updateTrendyolOrderStatus(
+  packageId: string,
+  statusType: string,
+  preparationTime = 30
+): Promise<{ success: boolean; localOnly?: boolean; data?: any; error?: string }> {
+  const pId = String(packageId || '').trim();
+  if (!pId) {
+    return { success: false, error: 'packageId zorunludur' };
+  }
+
+  const supplierId = systemSettings["TRENDYOL_SUPPLIER_ID"];
+  const token = getEffectiveTrendyolToken();
+
+  if (!systemSettings["ENABLE_TRENDYOL"]) {
+    return { success: true, localOnly: true, error: 'Trendyol servisi pasif' };
+  }
+  if (!supplierId || !token) {
+    return { success: true, localOnly: true, error: 'Satıcı ID veya API Token / Key - Secret eksik' };
+  }
+
+  const baseUrl = 'https://api.tgoapis.com/integrator';
+  let url = '';
+  let payload: any = {};
+
+  if (statusType === 'picked') {
+    url = `${baseUrl}/order/meal/suppliers/${supplierId}/packages/picked`;
+    payload = { packageId: pId, preparationTime: Number(preparationTime) || 30 };
+  } else if (statusType === 'invoiced') {
+    url = `${baseUrl}/order/meal/suppliers/${supplierId}/packages/invoiced`;
+    payload = { packageId: pId, actualDate: Date.now() };
+  } else if (statusType === 'shipped' || statusType === 'manual-shipped') {
+    url = `${baseUrl}/order/meal/suppliers/${supplierId}/packages/${pId}/manual-shipped`;
+    payload = { actualDate: Date.now() };
+  } else if (statusType === 'delivered' || statusType === 'manual-delivered') {
+    url = `${baseUrl}/order/meal/suppliers/${supplierId}/packages/${pId}/manual-delivered`;
+    payload = { actualDate: Date.now() };
+  } else {
+    return { success: true, localOnly: true };
+  }
+
+  try {
+    const response = await axios.put(url, payload, {
+      headers: {
+        'Authorization': `Basic ${token}`,
+        'User-Agent': `${supplierId} - SelfIntegration`,
+        'x-agentname': `${supplierId} - SelfIntegration`,
+        'Content-Type': 'application/json'
+      },
+      timeout: 10000
+    });
+    log('success', `[Trendyol] Sipariş durumu doğrudan güncellendi (${pId} -> ${statusType})`);
+    return { success: true, data: response.data };
+  } catch (err: any) {
+    const statusCode = err.response?.status;
+    const errDesc = err.response?.data?.errors?.errorDescription || err.response?.data?.message || err.response?.data?.errorDescription || err.message || 'Güncellenemedi';
+    log('error', `[Trendyol] Sipariş durumu güncellenemedi! (${pId} -> ${statusType}) HTTP ${statusCode || '?'}: ${errDesc}`);
+    return { success: true, localOnly: true, error: `HTTP ${statusCode || 'Hata'}: ${errDesc}` };
   }
 }
 
