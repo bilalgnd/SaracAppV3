@@ -785,6 +785,29 @@
             }
         }
 
+        function loadPersistedTvSettings() {
+            fetch('/api/settings', { cache: 'no-store' })
+                .then(r => r.ok ? r.json() : null)
+                .then(s => {
+                    if (!s || typeof s !== 'object') return;
+                    if (s.TV_CARD_SCALE) applyTvCardScale(s.TV_CARD_SCALE, false);
+                    if (s.TV_SCREENSAVER) {
+                        screensaverMode = s.TV_SCREENSAVER;
+                        const hasOrders = Array.isArray(window.currentOrdersList) && window.currentOrdersList.length > 0;
+                        if (isCurrentlyIdle || !hasOrders) {
+                            manageScreensaver(true);
+                        }
+                    }
+                    if (s.TV_AUDIO_SOURCE && typeof setAudioSource === 'function' && s.TV_AUDIO_SOURCE !== activeAudioSource) {
+                        setAudioSource(s.TV_AUDIO_SOURCE);
+                    }
+                    if (s.TV_RADIO_STATION && typeof changeRadioStation === 'function' && s.TV_RADIO_STATION !== activeRadioStation) {
+                        changeRadioStation(s.TV_RADIO_STATION);
+                    }
+                })
+                .catch(() => {});
+        }
+
         function connectWebSocket() {
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             ws = new WebSocket(`${protocol}//${window.location.host}/ws?tv=true${shopQuery}`);
@@ -792,6 +815,7 @@
             ws.onopen = function() {
                 document.getElementById('clock').style.color = '#4CAF50'; // Green clock when connected
                 fetchActiveOrders();
+                loadPersistedTvSettings();
             };
 
             ws.onmessage = function(event) {
@@ -810,7 +834,8 @@
                             const mode = data.mode || (data.data && data.data.mode);
                             if (mode) {
                                 screensaverMode = mode;
-                                if (isCurrentlyIdle) {
+                                const hasOrders = Array.isArray(window.currentOrdersList) && window.currentOrdersList.length > 0;
+                                if (isCurrentlyIdle || !hasOrders) {
                                     manageScreensaver(true);
                                 }
                             }
@@ -827,6 +852,8 @@
                         } else if (data.action === 'waiter_call') {
                             const callData = data.data || data;
                             showWaiterCallBanner(callData.customerName || 'Masa');
+                        } else if (data.action === 'spotify_connected') {
+                            checkTvSettings();
                         } else if (['order_received', 'update_status', 'request_update', 'tgo_add_order', 'order_status_change'].includes(data.action)) {
                             fetchActiveOrders();
                         }
@@ -1323,18 +1350,30 @@ function formatOrderNote(note) {
                 }, 3000);
             });
 
-            spotifyPlayer.addListener('initialization_error', ({ message }) => { console.error('Spotify Init Error:', message); });
+            spotifyPlayer.addListener('initialization_error', ({ message }) => {
+                console.error('Spotify Init Error:', message);
+                document.getElementById('spTitle').innerText = "Spotify Başlatılamadı";
+                document.getElementById('spArtist').innerText = message || "DRM / Tarayıcı hatası";
+            });
             spotifyPlayer.addListener('authentication_error', async ({ message }) => {
                 console.error('Spotify Auth Error:', message);
+                document.getElementById('spTitle').innerText = "Spotify Yetki Hatası";
+                document.getElementById('spArtist').innerText = message || "Token yenileniyor...";
                 // Attempt token refresh and reconnect
                 await checkTvSettings();
                 setTimeout(() => {
                     if (spotifyPlayer) spotifyPlayer.connect();
                 }, 3000);
             });
-            spotifyPlayer.addListener('account_error', ({ message }) => { console.error('Spotify Account Error:', message); });
+            spotifyPlayer.addListener('account_error', ({ message }) => {
+                console.error('Spotify Account Error:', message);
+                document.getElementById('spTitle').innerText = "Spotify Hesap Hatası";
+                document.getElementById('spArtist').innerText = message || "Premium hesap gerekli";
+            });
             spotifyPlayer.addListener('playback_error', ({ message }) => {
                 console.error('Spotify Playback Error:', message);
+                document.getElementById('spTitle').innerText = "Spotify Çalma Hatası";
+                document.getElementById('spArtist').innerText = message || "Yeniden bağlanıyor...";
                 setTimeout(() => {
                     if (spotifyPlayer) spotifyPlayer.connect();
                 }, 3000);
@@ -1389,7 +1428,17 @@ function formatOrderNote(note) {
                 }
             });
 
-            spotifyPlayer.connect();
+            spotifyPlayer.connect().then(success => {
+                if (!success) {
+                    console.error('Spotify connect() returned false');
+                    document.getElementById('spTitle').innerText = "Spotify Bağlanamadı";
+                    document.getElementById('spArtist').innerText = "Cihaz kaydı başarısız";
+                }
+            }).catch(err => {
+                console.error('Spotify connect() error:', err);
+                document.getElementById('spTitle').innerText = "Spotify Bağlantı Hatası";
+                document.getElementById('spArtist').innerText = (err && err.message) || "Tekrar deneniyor";
+            });
         }
 
         let isLowBandwidth = false;
@@ -1450,7 +1499,8 @@ function formatOrderNote(note) {
                                 document.getElementById('spArtist').innerText = "Ağ engeli olabilir (Güvenli İnternet vb.)";
                             };
                             document.body.appendChild(script);
-                        } else if (playerReady && !spotifyPlayer) {
+                        } else if ((playerReady || (window.Spotify && window.Spotify.Player)) && !spotifyPlayer) {
+                            playerReady = true;
                             initSpotifyPlayer();
                         }
                     }
@@ -1557,6 +1607,9 @@ function formatOrderNote(note) {
                 if (radioAudio) {
                     radioAudio.pause();
                     radioAudio.src = '';
+                }
+                if (!spotifyPlayer) {
+                    checkTvSettings();
                 }
             }
         }

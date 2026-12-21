@@ -11,8 +11,8 @@ android {
         applicationId = "com.bilalgnd.saracapptv"
         minSdk = 21
         targetSdk = 35
-        versionCode = 800001
-        versionName = "8.0.1"
+        versionCode = 800002
+        versionName = "8.0.2"
     }
 
     signingConfigs {

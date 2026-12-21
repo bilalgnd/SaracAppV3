@@ -21,6 +21,8 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -275,7 +277,18 @@ class MainActivity : Activity() {
                     s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 }
             } catch (_: Throwable) {}
-            try { s.userAgentString = s.userAgentString + " SaracAppTV/1.0.1" } catch (_: Throwable) {}
+            try {
+                val rawUa = s.userAgentString.orEmpty()
+                val chromeVer = Regex("Chrome/([0-9.]+)").find(rawUa)?.groupValues?.getOrNull(1) ?: "126.0.0.0"
+                s.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+            } catch (_: Throwable) {}
+            try {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    cm.setAcceptThirdPartyCookies(wv, true)
+                }
+            } catch (_: Throwable) {}
 
             wv.webViewClient = object : WebViewClient() {
                 override fun onReceivedError(
@@ -334,7 +347,25 @@ class MainActivity : Activity() {
             }
 
             try {
-                wv.webChromeClient = WebChromeClient()
+                wv.webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest?) {
+                        if (request == null) return
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                val allowed = request.resources.filter {
+                                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                }.toTypedArray()
+                                runOnUiThread {
+                                    try {
+                                        if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
+                                    } catch (_: Throwable) {}
+                                }
+                            }
+                        } catch (_: Throwable) {
+                            try { request.deny() } catch (_: Throwable) {}
+                        }
+                    }
+                }
             } catch (_: Throwable) {}
 
             container.removeAllViews()
