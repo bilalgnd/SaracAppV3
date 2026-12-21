@@ -11,8 +11,8 @@ android {
         applicationId = "com.bilalgnd.saracapptv"
         minSdk = 21
         targetSdk = 35
-        versionCode = 800000
-        versionName = "8.0.0"
+        versionCode = 800001
+        versionName = "8.0.1"
     }
 
     signingConfigs {
@@ -77,4 +77,5 @@ tasks.matching {
 
 dependencies {
     implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.core:core:1.15.0")
 }

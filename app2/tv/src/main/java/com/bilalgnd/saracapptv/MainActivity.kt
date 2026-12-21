@@ -120,6 +120,7 @@ class MainActivity : Activity() {
             initWebViewSafely()
             loadBestUrl()
             startHealthMonitor()
+            TvUpdater.checkOnLaunch(this)
         } catch (t: Throwable) {
             showFatalFallbackScreen(t)
         }

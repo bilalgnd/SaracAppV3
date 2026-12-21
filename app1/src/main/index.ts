@@ -120,23 +120,8 @@ export async function fetchCloudOrders() {
   try {
     const res = await axios.get(`${CLOUD_URL}/api/orders?shop=sarac`, { timeout: 4000 });
     if (Array.isArray(res.data)) {
-      const cloudOrders: any[] = res.data;
-      // Lokal siparişleri cloud verisiyle birleştir (offline alınanlar kaybolmasın)
-      const mergedMap = new Map<string, any>();
-      cloudOrders.forEach(o => {
-        if (o && o.customer_name) mergedMap.set(o.customer_name, o);
-      });
-      // Lokaldeki siparişleri üzerine yaz veya ekle (lokal daha güncel olabilir)
-      activeOrders.forEach(localOrder => {
-        if (localOrder && localOrder.customer_name) {
-          mergedMap.set(localOrder.customer_name, localOrder);
-        }
-      });
-      activeOrders = Array.from(mergedMap.values());
+      activeOrders = res.data.filter((o: any) => o && (o.customer_name || o.customerName));
       saveJson(storePaths.orders, activeOrders);
-
-      // Cloud'a lokaldeki birleştirilmiş güncel listeyi geri gönder
-      axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { timeout: 4000 }).catch(() => {});
 
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
@@ -158,16 +143,23 @@ export async function syncActiveOrdersWithCloud(orders: any[]) {
     mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
   }
   broadcastToLocalClients(activeOrders);
-  
-  try {
-    await axios.post(`${CLOUD_URL}/api/orders?shop=sarac`, orders, { timeout: 4000 });
-  } catch (e: any) {}
+
   try {
     await axios.post(`${CLOUD_URL}/api/sync_orders`, orders, { timeout: 4000 });
   } catch (e: any) {}
 }
 
+let wsReconnectTimer: NodeJS.Timeout | null = null;
+let wsPingInterval: NodeJS.Timeout | null = null;
+
 function connectWebSocket() {
+  if (wsReconnectTimer) {
+    clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (wsClient && (wsClient.readyState === WebSocket.OPEN || wsClient.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
   const token = systemSettings.API_TOKEN || ''
   
   if (!systemSettings.deviceId) {
@@ -185,10 +177,11 @@ function connectWebSocket() {
   }
   
   console.log('Connecting to WS with Device ID:', systemSettings.deviceId)
-  wsClient = new WebSocket(`${WS_URL}?token=${token}&deviceId=${systemSettings.deviceId}`)
+  const sock = new WebSocket(`${WS_URL}?token=${token}&deviceId=${systemSettings.deviceId}`)
+  wsClient = sock
 
-  let pingInterval: NodeJS.Timeout | null = null;
-  wsClient.on('open', () => {
+  sock.on('open', () => {
+    if (wsClient !== sock) return;
     console.log('Connected to Cloud WebSocket')
     sendLogToServer('success', `WebSocket bulut sunucusuna bağlandı (Cihaz: ${systemSettings.deviceId})`)
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -197,8 +190,8 @@ function connectWebSocket() {
     fetchCloudOrders()
     
     // Heartbeat mechanism to detect drops quickly
-    if (pingInterval) clearInterval(pingInterval);
-    pingInterval = setInterval(() => {
+    if (wsPingInterval) clearInterval(wsPingInterval);
+    wsPingInterval = setInterval(() => {
       if (wsClient && wsClient.readyState === WebSocket.OPEN) {
         wsClient.send('ping');
       }
@@ -432,20 +425,13 @@ function connectWebSocket() {
         }
         if (parsed.action === 'orders_update') {
           if (Array.isArray(parsed.data)) {
-            const mergedMap = new Map<string, any>();
-            activeOrders.forEach(o => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
-            parsed.data.forEach((o: any) => {
-              if (!o?.customer_name) return;
-              const existing = mergedMap.get(o.customer_name);
-              const localTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
-              const cloudTs = o?.updatedAt ? Date.parse(o.updatedAt) : 0;
-              if (!existing || !localTs || isNaN(localTs) || (!isNaN(cloudTs) && cloudTs >= localTs)) {
-                mergedMap.set(o.customer_name, o);
-              }
-            });
-            activeOrders = Array.from(mergedMap.values());
+            activeOrders = parsed.data.filter((o: any) => o && (o.customer_name || o.customerName));
             saveJson(storePaths.orders, activeOrders);
             broadcastToLocalClients(activeOrders);
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+            }
+            return;
           } else {
             fetchCloudOrders();
           }
@@ -476,19 +462,8 @@ function connectWebSocket() {
           mainWindow.webContents.send('server-event', { action: parsed.action || 'orders_update', data: eventData })
         }
       } else if (Array.isArray(parsed)) {
-        // It's the active orders array from WS
-        const mergedMap = new Map<string, any>();
-        activeOrders.forEach(o => { if (o?.customer_name) mergedMap.set(o.customer_name, o); });
-        parsed.forEach((o: any) => {
-          if (!o?.customer_name) return;
-          const existing = mergedMap.get(o.customer_name);
-          const localTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
-          const cloudTs = o?.updatedAt ? Date.parse(o.updatedAt) : 0;
-          if (!existing || !localTs || isNaN(localTs) || (!isNaN(cloudTs) && cloudTs >= localTs)) {
-            mergedMap.set(o.customer_name, o);
-          }
-        });
-        activeOrders = Array.from(mergedMap.values());
+        // Authoritative active orders array from WS
+        activeOrders = parsed.filter((o: any) => o && (o.customer_name || o.customerName));
         saveJson(storePaths.orders, activeOrders)
         broadcastToLocalClients(activeOrders)
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -500,19 +475,25 @@ function connectWebSocket() {
     }
   })
 
-  wsClient.on('close', () => {
-    if (pingInterval) clearInterval(pingInterval);
+  sock.on('close', () => {
+    if (wsClient !== sock) return;
+    if (wsPingInterval) { clearInterval(wsPingInterval); wsPingInterval = null; }
     console.log('Disconnected from Cloud WS, retrying...')
     sendLogToServer('warning', 'Bulut sunucusu ile bağlantı koptu. Yeniden bağlanılıyor...')
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('server-event', { action: 'network_status', data: 'offline', status: 'offline' })
     }
-    setTimeout(connectWebSocket, 3000)
+    if (!wsReconnectTimer) {
+      wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        connectWebSocket();
+      }, 3000);
+    }
   })
 
-  wsClient.on('error', (err) => {
+  sock.on('error', (err) => {
     console.error('WS Error:', err.message)
-    wsClient?.close()
+    sock.close()
   })
 }
 

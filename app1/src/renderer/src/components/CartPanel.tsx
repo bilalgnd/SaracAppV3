@@ -16,7 +16,10 @@ export default function CartPanel() {
     }
   }, [editingOrderIndex])
 
-  const cartTotal = cart.reduce((sum, item) => sum + item.price, 0)
+  const cartTotal = cart.reduce((sum, item) => {
+    const qty = Math.max(1, Number((item as any).quantity ?? (item as any).qty) || 1)
+    return sum + (Number(item.price) || 0) * qty
+  }, 0)
 
   const handleSave = async () => {
     if (!customerName.trim() && cart.length === 0) return
@@ -164,11 +167,13 @@ export default function CartPanel() {
       <div className="cart-items">
         {cart.map((item, idx) => {
           const style = getCartItemStyle(item.name)
+          const qty = Math.max(1, Number((item as any).quantity ?? (item as any).qty) || 1)
+          const linePrice = (Number(item.price) || 0) * qty
           return (
             <div key={idx} className="cart-item" style={{ backgroundColor: style.bg, color: style.text, borderColor: style.bg }}>
               <div className="cart-item-header">
-                <div className="cart-item-name" style={{ color: style.text }}>{item.name} {item.portion && item.portion !== 'Standart' ? `(${item.portion})` : ''}</div>
-                <div className="cart-item-price" style={{ color: style.text === 'black' ? '#1B5E20' : 'var(--success)' }}>{item.price} ₺</div>
+                <div className="cart-item-name" style={{ color: style.text }}>{qty > 1 ? `${qty}x ` : ''}{item.name} {item.portion && item.portion !== 'Standart' ? `(${item.portion})` : ''}</div>
+                <div className="cart-item-price" style={{ color: style.text === 'black' ? '#1B5E20' : 'var(--success)' }}>{linePrice} ₺</div>
               </div>
               {item.notes && <div className="cart-item-notes" style={{ color: style.text === 'black' ? '#444' : 'rgba(255, 255, 255, 0.7)' }}>{item.notes}</div>}
               <div style={{ textAlign: 'right' }}>

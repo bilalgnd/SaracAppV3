@@ -1066,6 +1066,7 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge()
+        AppUpdater.checkOnLaunch(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Color(0xFF0F0F0F), surface = Color(0xFF1E1E1E), primary = Color(0xFFF54E4E), onPrimary = Color.White)) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { AnaEkran() }
@@ -2234,7 +2235,7 @@ fun AnaEkran() {
                                                 hafiza.tvCardScaleKaydet(intVal)
                                                 CoroutineScope(Dispatchers.IO).launch {
                                                     try {
-                                                        ApiClient.getApi(hafiza.kasaIpOku(), hafiza.kasaTokenOku()).setTvCardScale(mapOf("scale" to intVal))
+                                                        ApiClient.getApi("https://sarac.bilalgnd.shop", hafiza.kasaTokenOku()).setTvCardScale(mapOf("scale" to intVal))
                                                     } catch (_: Exception) {}
                                                 }
                                             },
@@ -2289,7 +2290,7 @@ fun AnaEkran() {
                                                     selectedScreensaver = mode
                                                     CoroutineScope(Dispatchers.IO).launch {
                                                         try {
-                                                            ApiClient.getApi(hafiza.kasaIpOku(), hafiza.kasaTokenOku()).setTvScreensaver(mapOf("mode" to mode))
+                                                            ApiClient.getApi("https://sarac.bilalgnd.shop", hafiza.kasaTokenOku()).setTvScreensaver(mapOf("mode" to mode))
                                                         } catch (e: Exception) {}
                                                     }
                                                 }
@@ -2319,7 +2320,7 @@ fun AnaEkran() {
                                                     selectedAudioSource = src
                                                     CoroutineScope(Dispatchers.IO).launch {
                                                         try {
-                                                            ApiClient.getApi(hafiza.kasaIpOku(), hafiza.kasaTokenOku()).setTvAudio(mapOf("source" to src, "station" to selectedRadioStation))
+                                                            ApiClient.getApi("https://sarac.bilalgnd.shop", hafiza.kasaTokenOku()).setTvAudio(mapOf("source" to src, "station" to selectedRadioStation))
                                                         } catch (e: Exception) {}
                                                     }
                                                 }
@@ -2359,7 +2360,7 @@ fun AnaEkran() {
                                                         selectedRadioStation = stKey
                                                         CoroutineScope(Dispatchers.IO).launch {
                                                             try {
-                                                                ApiClient.getApi(hafiza.kasaIpOku(), hafiza.kasaTokenOku()).setTvAudio(mapOf("source" to "radio", "station" to stKey))
+                                                                ApiClient.getApi("https://sarac.bilalgnd.shop", hafiza.kasaTokenOku()).setTvAudio(mapOf("source" to "radio", "station" to stKey))
                                                             } catch (e: Exception) {}
                                                         }
                                                     }
