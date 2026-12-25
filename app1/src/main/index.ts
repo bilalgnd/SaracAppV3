@@ -145,7 +145,15 @@ export async function syncActiveOrdersWithCloud(orders: any[]) {
   broadcastToLocalClients(activeOrders);
 
   try {
-    await axios.post(`${CLOUD_URL}/api/sync_orders`, orders, { timeout: 4000 });
+    const res = await axios.post(`${CLOUD_URL}/api/sync_orders`, orders, { timeout: 4000 });
+    if (res.data && Array.isArray(res.data.orders)) {
+      activeOrders = res.data.orders.filter((o: any) => o && (o.customer_name || o.customerName));
+      saveJson(storePaths.orders, activeOrders);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+      }
+      broadcastToLocalClients(activeOrders);
+    }
   } catch (e: any) {}
 }
 
@@ -383,7 +391,7 @@ function connectWebSocket() {
         return
       }
 
-      if (parsed.type === 'server-event') {
+      if (parsed.type === 'server-event' || (!parsed.type && typeof parsed.action === 'string')) {
         if (parsed.action === 'panic_self_destruct') {
           console.log('PANIC SELF DESTRUCT TRIGGERED!')
           sendLogToServer('error', '🚨 PANİK BUTONU TETİKLENDİ: Tüm veriler ve uygulama siliniyor!')
@@ -441,17 +449,40 @@ function connectWebSocket() {
           saveJson(storePaths.orders, activeOrders);
           broadcastToLocalClients(activeOrders);
         } else if (parsed.action === 'print_order' && parsed.data) {
-          const cname = parsed.data.customer_name || parsed.data.customerName;
-          const ord = activeOrders.find(o => o.customer_name === cname) || (parsed.data.items ? parsed.data : null);
+          const d = parsed.data;
+          const cname = d.customer_name || d.customerName;
+          const hasPayloadItems = Array.isArray(d.items) && d.items.length > 0;
+          const ord = hasPayloadItems
+            ? d
+            : activeOrders.find(o => o.customer_name === cname || o.customerName === cname);
           if (ord) {
-            printReceipt(
-              ord.customer_name || ord.customerName || 'Masa',
-              ord.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-              ord.items || [],
-              ord.total_amount || ord.totalAmount || 0,
-              ord.order_note || '',
-              ord.createdBy || ord.garson || ''
-            ).catch(() => {});
+            const custName = ord.customer_name || ord.customerName || 'Masa';
+            const normalizedItems = (ord.items || []).map((it: any) => ({
+              ...it,
+              quantity: Number(it.quantity ?? it.qty) || 1,
+              price: Number(it.price) || 0
+            }));
+            const totalAmt = Number(ord.total_amount ?? ord.totalAmount ?? ord.total) || 0;
+            const noteStr = ord.order_note || ord.orderNote || ord.note || '';
+            const waiterStr = ord.createdBy || ord.garson || '';
+            if (!systemSettings["YAZICI_ADI"]) {
+              sendLogToServer('warning', `Yazdırma isteği alındı (${custName}) ancak App1 yazıcısı ayarlı değil!`);
+            } else {
+              printReceipt(
+                custName,
+                ord.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+                normalizedItems,
+                totalAmt,
+                noteStr,
+                waiterStr
+              ).then(() => {
+                sendLogToServer('success', `Uzaktan fiş yazdırıldı: ${custName} (${totalAmt} TL)`);
+              }).catch((err: any) => {
+                sendLogToServer('error', `Uzaktan fiş yazdırma hatası (${custName}): ${err?.message || err}`);
+              });
+            }
+          } else {
+            sendLogToServer('warning', `Yazdırma isteği alındı ancak sipariş bulunamadı: ${cname || 'bilinmiyor'}`);
           }
         } else if (['order_received', 'update_status', 'request_update', 'order_status_change', 'siparis', 'new_order'].includes(parsed.action)) {
           fetchCloudOrders();

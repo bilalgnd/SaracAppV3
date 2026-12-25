@@ -664,10 +664,6 @@
             <h1 style="margin: 0; font-family: 'University Roman Bold', serif; letter-spacing: 1.5px; font-size: clamp(20px, 2.2vw, 27px); color: #ffffff; white-space: nowrap;">
                 VANTAGE
             </h1>
-            <div id="dailyTotalBadge" style="display: flex; align-items: center; gap: 6px; background: rgba(46, 204, 113, 0.12); border: 1px solid rgba(46, 204, 113, 0.35); border-radius: 20px; padding: 4px 11px; box-shadow: 0 0 12px rgba(46, 204, 113, 0.15); white-space: nowrap; flex-shrink: 0;">
-                <span style="font-size: 11px; color: #aaa; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; font-family: system-ui, -apple-system, sans-serif; white-space: nowrap;">GÜNLÜK</span>
-                <span id="dailyTotalText" style="color: #2ECC71; font-size: clamp(14px, 1.5vw, 17px); font-weight: 800; font-family: system-ui, -apple-system, sans-serif; text-shadow: 0 0 8px rgba(46, 204, 113, 0.4); white-space: nowrap;">0 ₺</span>
-            </div>
         </div>
         <div class="header-right" style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 1 1 auto; min-width: 0;">
             <div style="display: flex; align-items: center; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1); backdrop-filter: blur(10px); border-radius: 20px; padding: 4px 10px; gap: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); flex-shrink: 0; white-space: nowrap;">
@@ -1549,7 +1545,8 @@ function formatOrderNote(note) {
                 const totalRes = await fetch(`/daily_total${shopQueryQ}`);
                 if (totalRes.status === 200) {
                     const totalData = await totalRes.json();
-                    document.getElementById('dailyTotalText').innerText = parseFloat(totalData.total || 0).toLocaleString('tr-TR') + ' ₺';
+                    const dailyTotalEl = document.getElementById('dailyTotalText');
+                    if (dailyTotalEl) dailyTotalEl.innerText = parseFloat(totalData.total || 0).toLocaleString('tr-TR') + ' ₺';
                     if (totalData.screensaver && totalData.screensaver !== screensaverMode) {
                         screensaverMode = totalData.screensaver;
                         if (isCurrentlyIdle) {

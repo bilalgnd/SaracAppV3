@@ -1,5 +1,7 @@
 import { systemSettings } from './models'
-import { BrowserWindow } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
+import * as fs from 'fs'
+import * as path from 'path'
 import QRCode from 'qrcode'
 
 // Clean Turkish characters for hardware compatibility
@@ -102,6 +104,88 @@ async function processPrintQueue() {
   }
 }
 
+interface OrderChannelInfo {
+  channelLabel: string
+  cleanCustomerName: string
+  isDeliveryChannel: boolean
+}
+
+interface NoteRow {
+  label: string
+  value: string
+  highlight?: boolean
+}
+
+const CHANNEL_WAITER_NAMES = new Set(['web beta', 'whatsapp', 'trendyol', 'yemeksepeti'])
+
+function detectOrderChannel(customerName: string, waiterName: string): OrderChannelInfo {
+  let cleanCustomerName = (customerName || '').trim()
+  const waiterLower = (waiterName || '').trim().toLowerCase()
+
+  const tagMatch = /\s*\((WEB|WA|TGO|YS)\)\s*$/i.exec(cleanCustomerName)
+  const tag = tagMatch ? tagMatch[1].toUpperCase() : ''
+
+  let channelLabel = ''
+  if (tag === 'WEB' || waiterLower === 'web beta') {
+    channelLabel = 'WEB SİPARİŞ'
+  } else if (tag === 'WA' || waiterLower === 'whatsapp') {
+    channelLabel = 'WHATSAPP'
+  } else if (tag === 'TGO' || waiterLower === 'trendyol') {
+    channelLabel = 'TRENDYOL GO'
+  } else if (tag === 'YS' || waiterLower === 'yemeksepeti') {
+    channelLabel = 'YEMEKSEPETİ'
+  }
+
+  if (channelLabel && tagMatch) {
+    cleanCustomerName = cleanCustomerName.slice(0, tagMatch.index).trim()
+  }
+
+  return {
+    channelLabel,
+    cleanCustomerName: cleanCustomerName || (customerName || '').trim(),
+    isDeliveryChannel: Boolean(channelLabel)
+  }
+}
+
+function parseOrderNote(orderNote: string): NoteRow[] {
+  const raw = (orderNote || '').trim()
+  if (!raw) return []
+
+  if (!raw.includes('|')) {
+    const cleaned = raw.replace(/^not\s*:\s*/i, '').trim()
+    return cleaned ? [{ label: 'Not', value: cleaned, highlight: true }] : []
+  }
+
+  const rows: NoteRow[] = []
+  const parts = raw.split('|').map(p => p.trim()).filter(Boolean)
+
+  for (const part of parts) {
+    if (/^(gel al|paket servis|masa|restoranda)$/i.test(part)) {
+      rows.push({ label: 'Teslimat', value: part })
+    } else if (/^adres\s*:/i.test(part)) {
+      const val = part.replace(/^adres\s*:\s*/i, '').trim()
+      if (val) rows.push({ label: 'Adres', value: val })
+    } else if (/^(tel|telefon)\s*:/i.test(part)) {
+      const val = part.replace(/^(tel|telefon)\s*:\s*/i, '').trim()
+      if (val) rows.push({ label: 'Tel', value: val })
+    } else if (/^ödeme\s*:/i.test(part) || /nakit|kart|kapıda|online|havale|eft|sodexo|multinet|ticket|setcard/i.test(part)) {
+      const val = part.replace(/^ödeme\s*:\s*/i, '').trim()
+      if (val) rows.push({ label: 'Ödeme', value: val })
+    } else if (/^not\s*:/i.test(part)) {
+      const val = part.replace(/^not\s*:\s*/i, '').trim()
+      if (val) rows.push({ label: 'Not', value: val, highlight: true })
+    } else {
+      rows.push({ label: 'Bilgi', value: part })
+    }
+  }
+
+  return rows
+}
+
+function formatTl(value: number): string {
+  return Number(value || 0).toFixed(2).replace('.', ',') + ' TL'
+}
+
 async function printViaElectron(
   printerName: string,
   customerName: string,
@@ -112,9 +196,15 @@ async function printViaElectron(
   waiterName: string = "",
   orderNo: string = ""
 ) {
+  const is80mm = systemSettings["RECEIPT_PAPER_WIDTH"] === '80mm'
+  const winWidth = is80mm ? 302 : 219
+
   return new Promise<void>(async (resolve) => {
     const win = new BrowserWindow({
       show: false,
+      width: winWidth,
+      height: 600,
+      useContentSize: true,
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
@@ -123,27 +213,27 @@ async function printViaElectron(
     })
     const receiptTitle = systemSettings["RECEIPT_HEADER_TITLE"] || 'VANTAGE'
     const subheader = systemSettings["RECEIPT_SUBHEADER"] || ''
-    const footerText = systemSettings["RECEIPT_FOOTER_TEXT"] !== undefined ? systemSettings["RECEIPT_FOOTER_TEXT"] : 'AFIYET OLSUN'
+    const rawFooterText = systemSettings["RECEIPT_FOOTER_TEXT"] !== undefined ? systemSettings["RECEIPT_FOOTER_TEXT"] : 'AFIYET OLSUN'
+    const footerText = rawFooterText === 'AFIYET OLSUN' ? 'AFİYET OLSUN' : rawFooterText
     const wifiInfo = systemSettings["RECEIPT_WIFI_INFO"] || ''
     const instagram = systemSettings["RECEIPT_INSTAGRAM"] || ''
     const showWaiter = systemSettings["RECEIPT_SHOW_WAITER"] !== false
     const showOrderNo = systemSettings["RECEIPT_SHOW_ORDER_NO"] !== false
-    const paperWidth = systemSettings["RECEIPT_PAPER_WIDTH"] === '80mm' ? '360px' : '270px'
     const fontSizeMode = systemSettings["RECEIPT_FONT_SIZE"] || 'normal'
     const copies = Number(systemSettings["RECEIPT_COPIES"]) || 1
     const qrUrl = systemSettings["RECEIPT_QR_CODE_URL"] || ''
 
-    let baseFontSize = 16
-    let titleFontSize = 26
-    let totalFontSize = 22
+    let baseFontSize = is80mm ? 14 : 12
+    let titleFontSize = is80mm ? 24 : 20
+    let totalFontSize = is80mm ? 20 : 17
     if (fontSizeMode === 'small') {
-      baseFontSize = 14
-      titleFontSize = 22
-      totalFontSize = 18
+      baseFontSize = is80mm ? 12 : 11
+      titleFontSize = is80mm ? 20 : 18
+      totalFontSize = is80mm ? 17 : 15
     } else if (fontSizeMode === 'large') {
-      baseFontSize = 18
-      titleFontSize = 30
-      totalFontSize = 26
+      baseFontSize = is80mm ? 16 : 14
+      titleFontSize = is80mm ? 28 : 22
+      totalFontSize = is80mm ? 23 : 19
     }
 
     let qrImageHtml = ''
@@ -151,8 +241,8 @@ async function printViaElectron(
       try {
         const qrDataUrl = await QRCode.toDataURL(qrUrl.trim(), { margin: 1, width: 110 })
         qrImageHtml = `
-          <div style="text-align: center; margin-top: 10px;">
-            <img src="${qrDataUrl}" style="width: 110px; height: 110px; display: inline-block;" />
+          <div style="text-align: center; margin-top: 8px;">
+            <img src="${qrDataUrl}" style="width: 100px; height: 100px; display: inline-block;" />
           </div>
         `
       } catch (e) {
@@ -166,8 +256,23 @@ async function printViaElectron(
     const rawTime = (time || '').trim() || `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`
     const displayTime = rawTime.includes(',') || /[a-zA-ZçğıöşüÇĞİÖŞÜ]/.test(rawTime) ? rawTime : `${datePrefix}, ${rawTime}`
 
+    const channelInfo = detectOrderChannel(customerName, waiterName)
+    const parsedNoteRows = parseOrderNote(orderNote)
+    const hasDeliveryFields = parsedNoteRows.some(r => r.label === 'Teslimat' || r.label === 'Adres' || r.label === 'Tel')
     const trimmedCustomer = (customerName || '').trim()
-    const masaLabel = /^masa\b/i.test(trimmedCustomer) ? trimmedCustomer : `Masa: ${trimmedCustomer}`
+    const customerLabel = (channelInfo.isDeliveryChannel || hasDeliveryFields)
+      ? `Müşteri: ${channelInfo.cleanCustomerName}`
+      : (/^masa\b/i.test(trimmedCustomer) ? trimmedCustomer : `Masa: ${trimmedCustomer}`)
+
+    const trimmedWaiter = (waiterName || '').trim()
+    const shouldRenderWaiter = showWaiter && Boolean(trimmedWaiter) && !CHANNEL_WAITER_NAMES.has(trimmedWaiter.toLowerCase())
+
+    const noteRowsHtml = parsedNoteRows.map((row) => {
+      if (row.highlight) {
+        return `<div class="note-row note-highlight"><b>${escapeHtml(row.label)}:</b> ${escapeHtml(row.value)}</div>`
+      }
+      return `<div class="note-row"><b>${escapeHtml(row.label)}:</b> ${escapeHtml(row.value)}</div>`
+    }).join('')
 
     // HTML optimized for Thermal OS Drivers (58mm or 80mm)
     let html = `
@@ -176,53 +281,152 @@ async function printViaElectron(
       <head>
         <meta charset="utf-8">
         <style>
-          @page { margin: 0; }
-          body {
-            font-family: 'Courier New', Courier, monospace;
+          @page { size: ${is80mm ? '80mm' : '58mm'} auto; margin: 0; }
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            background: #fff;
+            color: #000;
+          }
+          .receipt {
+            width: 100%;
+            max-width: ${is80mm ? '76mm' : '54mm'};
+            margin: 0 auto;
+            padding: 2.5mm 2.5mm 3mm;
+            box-sizing: border-box;
+            font-family: 'Consolas', 'Courier New', monospace;
             font-size: ${baseFontSize}px;
             font-weight: 600;
-            color: black;
-            margin: 0;
-            padding: 5px;
-            width: ${paperWidth};
-            box-sizing: border-box;
+            line-height: 1.3;
           }
-          h1 {
+          .header-title {
             text-align: center;
             font-size: ${titleFontSize}px;
-            margin: 0 0 4px 0;
+            margin: 0 0 2px 0;
             font-weight: 900;
+            letter-spacing: 0.6px;
           }
           .sub {
             text-align: center;
-            font-size: ${baseFontSize - 2}px;
+            font-size: ${Math.max(10, baseFontSize - 2)}px;
             font-weight: 600;
-            margin-bottom: 6px;
-            color: black;
+            margin-bottom: 4px;
           }
-          hr {
+          .channel-badge {
+            display: block;
+            width: fit-content;
+            max-width: 100%;
+            border: 1.5px solid #000;
+            padding: 2px 6px;
+            margin: 4px auto 2px;
+            font-size: ${Math.max(10, baseFontSize - 1)}px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+            text-align: center;
+          }
+          .divider {
             border: none;
-            border-top: 2px dashed black;
-            margin: 8px 0;
+            border-top: 1.5px dashed #000;
+            margin: 6px 0;
           }
-          .flex {
+          .meta-row {
             display: flex;
             justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            font-weight: 700;
+          }
+          .order-no {
+            white-space: nowrap;
+            font-weight: 900;
+          }
+          .customer-line {
+            font-size: ${baseFontSize + 1}px;
+            font-weight: 800;
+            margin-top: 3px;
+            word-break: break-word;
+          }
+          .note-row {
+            margin-top: 3px;
+            font-size: ${Math.max(10, baseFontSize - 1)}px;
+            word-break: break-word;
+            white-space: pre-wrap;
+          }
+          .note-highlight {
+            border-left: 2px solid #000;
+            padding-left: 5px;
+            font-weight: 700;
+          }
+          .item-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            margin-top: 5px;
+          }
+          .item-name {
+            flex: 1;
+            min-width: 0;
+            word-break: break-word;
+            font-weight: 700;
+          }
+          .item-portion {
+            font-size: ${Math.max(10, baseFontSize - 2)}px;
+            font-weight: 600;
+          }
+          .item-price {
+            white-space: nowrap;
+            font-weight: 800;
+            text-align: right;
+          }
+          .item-note {
+            padding-left: 8px;
+            margin-top: 1px;
+            font-size: ${Math.max(10, baseFontSize - 1)}px;
+            font-weight: 700;
+            word-break: break-word;
+            white-space: pre-wrap;
+          }
+          .total-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            margin: 4px 0;
+            font-size: ${totalFontSize}px;
+            font-weight: 900;
+            white-space: nowrap;
+          }
+          .footer-text {
+            text-align: center;
+            font-size: ${baseFontSize}px;
+            font-weight: 800;
+            margin-top: 4px;
+            letter-spacing: 0.4px;
+          }
+          .footer-meta {
+            text-align: center;
+            font-size: ${Math.max(10, baseFontSize - 2)}px;
+            margin-top: 2px;
+            word-break: break-word;
           }
         </style>
       </head>
       <body>
-        <h1>${escapeHtml(receiptTitle)}</h1>
-        ${subheader ? `<div class="sub">${escapeHtml(subheader)}</div>` : ''}
-        <hr/>
-        <div class="flex" style="font-weight: bold;">
-          <span>Tarih: ${escapeHtml(displayTime)}</span>
-          ${showOrderNo && orderNo ? `<span><b>${escapeHtml(orderNo)}</b></span>` : ''}
-        </div>
-        <div style="font-size: ${baseFontSize + 2}px; font-weight: bold; margin-top: 2px;">${escapeHtml(masaLabel)}</div>
-        ${showWaiter && waiterName ? `<div style="font-size: ${baseFontSize}px; font-weight: bold; color: black;">Garson: ${escapeHtml(waiterName)}</div>` : ''}
-        ${orderNote ? `<div style="margin-top: 4px; font-size: ${baseFontSize}px; white-space: pre-wrap; font-weight: bold; color: black;">NOT: ${escapeHtml(orderNote)}</div>` : ''}
-        <hr/>
+        <div class="receipt">
+          <h1 class="header-title">${escapeHtml(receiptTitle)}</h1>
+          ${subheader ? `<div class="sub">${escapeHtml(subheader)}</div>` : ''}
+          ${channelInfo.channelLabel ? `<div class="channel-badge">${escapeHtml(channelInfo.channelLabel)}</div>` : ''}
+          <hr class="divider"/>
+          <div class="meta-row">
+            <span>${escapeHtml(displayTime)}</span>
+            ${showOrderNo && orderNo ? `<span class="order-no">${escapeHtml(orderNo)}</span>` : ''}
+          </div>
+          <div class="customer-line">${escapeHtml(customerLabel)}</div>
+          ${shouldRenderWaiter ? `<div class="note-row"><b>Garson:</b> ${escapeHtml(trimmedWaiter)}</div>` : ''}
+          ${noteRowsHtml}
+          <hr class="divider"/>
     `
 
     const groupedItems = (items || []).reduce((acc, k: any) => {
@@ -230,33 +434,43 @@ async function printViaElectron(
       if (!acc[key]) {
         acc[key] = { ...k, count: 0, totalForGroup: 0 }
       }
-      const qty = k.quantity || 1
+      const qty = Number(k.quantity ?? k.qty) || 1
       acc[key].count += qty
-      acc[key].totalForGroup += (k.price || 0) * (k.count ? 1 : qty)
+      acc[key].totalForGroup += (Number(k.price) || 0) * (k.count ? 1 : qty)
       return acc
     }, {} as Record<string, any>)
 
     Object.values(groupedItems).forEach((k: any) => {
-      const portionStr = k.portion && k.portion !== 'Standart' ? `<span style="font-size: ${baseFontSize - 2}px;"> (${escapeHtml(k.portion)})</span>` : ''
+      const portionStr = k.portion && k.portion !== 'Standart'
+        ? ` <span class="item-portion">(${escapeHtml(k.portion)})</span>`
+        : ''
       const countStr = k.count > 1 ? `${k.count}x ` : ''
-      html += `<div class="flex" style="font-size: ${baseFontSize + 1}px; margin-top: 5px;">
-        <span style="padding-right: 5px; font-weight: 600;">${countStr}${escapeHtml(k.name)}${portionStr}</span>
-        <span style="white-space: nowrap; font-weight: bold;">${k.totalForGroup} TL</span>
+      html += `<div class="item-row">
+        <span class="item-name">${countStr}${escapeHtml(k.name)}${portionStr}</span>
+        <span class="item-price">${escapeHtml(formatTl(k.totalForGroup))}</span>
       </div>`
       if (k.notes) {
-        const noteStr = k.notes.toUpperCase().startsWith("NOT:") ? k.notes : `NOT: ${k.notes}`
-        html += `<div style="margin-left: 8px; font-size: ${baseFontSize}px; font-weight: bold; color: black; white-space: pre-wrap;">${escapeHtml(noteStr)}</div>`
+        const cleanItemNote = String(k.notes).replace(/^not\s*:\s*/i, '').trim()
+        if (cleanItemNote) {
+          html += `<div class="item-note">Not: ${escapeHtml(cleanItemNote)}</div>`
+        }
       }
     })
 
+    const formattedTotal = Number(totalAmount || 0).toFixed(2).replace('.', ',')
+
     html += `
-        <hr/>
-        <h2 style="text-align: center; margin: 10px 0; font-size: ${totalFontSize}px; font-weight: 900; white-space: nowrap;">TOPLAM: ${totalAmount},00 TL</h2>
-        <hr/>
-        ${footerText ? `<div style="text-align: center; font-size: ${baseFontSize}px; font-weight: bold; margin-top: 6px;">${escapeHtml(footerText)}</div>` : ''}
-        ${wifiInfo ? `<div style="text-align: center; font-size: ${baseFontSize - 2}px; margin-top: 4px;">📶 ${escapeHtml(wifiInfo)}</div>` : ''}
-        ${instagram ? `<div style="text-align: center; font-size: ${baseFontSize - 2}px; margin-top: 2px;">📸 ${escapeHtml(instagram)}</div>` : ''}
-        ${qrImageHtml}
+          <hr class="divider"/>
+          <div class="total-row">
+            <span>TOPLAM</span>
+            <span>${formattedTotal} TL</span>
+          </div>
+          <hr class="divider"/>
+          ${footerText ? `<div class="footer-text">${escapeHtml(footerText)}</div>` : ''}
+          ${wifiInfo ? `<div class="footer-meta">Wi-Fi: ${escapeHtml(wifiInfo)}</div>` : ''}
+          ${instagram ? `<div class="footer-meta">IG: ${escapeHtml(instagram)}</div>` : ''}
+          ${qrImageHtml}
+        </div>
       </body>
       </html>
     `
@@ -267,9 +481,29 @@ async function printViaElectron(
         deviceName: printerName,
         copies: copies,
         margins: { marginType: 'none' }
-      }, (success, failureReason) => {
-        if (!success) console.error("[PRINTER] Printing failed:", failureReason)
-        else console.log("[PRINTER] Printing successful:", customerName)
+      }, async (success, failureReason) => {
+        if (!success) {
+          console.error("[PRINTER] Printing failed:", failureReason)
+          try {
+            const contentHeightPx = await win.webContents.executeJavaScript('Math.ceil(document.body.scrollHeight)')
+            const pdfWidthIn = is80mm ? 3.15 : 2.28
+            const pdfHeightIn = Math.max(2.2, (Number(contentHeightPx) || 350) / 96 + 0.25)
+            const pdfData = await win.webContents.printToPDF({
+              printBackground: true,
+              margins: { top: 0, bottom: 0, left: 0, right: 0 },
+              pageSize: { width: pdfWidthIn, height: pdfHeightIn }
+            })
+            const safeName = normalizeTurkishChars(channelInfo.cleanCustomerName || customerName || 'fis').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32)
+            const outPath = path.join(app.getPath('desktop'), `fis_${safeName}_${Date.now()}.pdf`)
+            fs.writeFileSync(outPath, pdfData)
+            console.log("[PRINTER] PDF fallback saved:", outPath)
+            shell.openPath(outPath).catch(() => {})
+          } catch (pdfErr) {
+            console.error("[PRINTER] PDF fallback error:", pdfErr)
+          }
+        } else {
+          console.log("[PRINTER] Printing successful:", customerName)
+        }
         try {
           win.destroy()
         } catch (e) {}
