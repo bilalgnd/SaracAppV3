@@ -1872,7 +1872,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                         var res: retrofit2.Response<Void>? = null
@@ -1882,8 +1882,15 @@ fun AnaEkran() {
                                         if ((res == null || !res.isSuccessful) && fallbackIp.isNotBlank()) {
                                             try { res = ApiClient.getApi(fallbackIp, token).yazdir(mapOf("customer_name" to adisyon.musteriAdi)) } catch (_: Exception) {}
                                         }
+                                        withContext(Dispatchers.Main) {
+                                            if (res != null && res.isSuccessful) {
+                                                Toast.makeText(context, "🖨️ Yazdırma isteği gönderildi", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "❌ Yazdırma isteği iletilemedi", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     } catch (_: Exception) {
-                                        withContext(Dispatchers.Main) { Toast.makeText(context, "Yazdırma isteği iletilemedi", Toast.LENGTH_SHORT).show() }
+                                        withContext(Dispatchers.Main) { Toast.makeText(context, "❌ Yazdırma isteği iletilemedi", Toast.LENGTH_SHORT).show() }
                                     }
                                 }
                             },

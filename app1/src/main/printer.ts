@@ -30,6 +30,15 @@ let lastPrintSignature = ''
 let lastPrintTime = 0
 let isPrintingInProgress = false
 const printQueue: Array<() => Promise<void>> = []
+const PRINT_TIMEOUT_MS = 12000
+
+export interface PrintResult {
+  ok: boolean
+  printerName?: string
+  error?: string
+  fallbackPdf?: string
+  skippedDuplicate?: boolean
+}
 
 // Daily Order / Receipt Counter
 let dailyReceiptDate = new Date().toLocaleDateString('tr-TR')
@@ -52,35 +61,38 @@ export async function printReceipt(
   totalAmount: number,
   orderNote: string = "",
   waiterName: string = ""
-): Promise<void> {
-  const printerName = systemSettings["YAZICI_ADI"]
+): Promise<PrintResult> {
+  const printerName = String(systemSettings["YAZICI_ADI"] || '').trim()
   if (!printerName) {
-    console.warn("Yazıcı ayarlanmamış, yazdırma iptal edildi.")
-    return
+    const msg = 'App1 yazıcı seçili değil (Ayarlar -> Yazıcı).'
+    console.warn('[PRINTER]', msg)
+    return { ok: false, error: msg }
   }
 
-  // Deduplication: prevent double prints of same receipt within 3 seconds
-  const itemsSignature = (items || []).map((it: any) => `${it.name}_${it.portion || ''}_${it.price}_${it.quantity || 1}`).join('|')
+  // Deduplication: prevent double prints of same receipt within 2 seconds (only after success)
+  const itemsSignature = (items || []).map((it: any) => `${it.name}_${it.portion || ''}_${it.price}_${it.quantity ?? it.qty ?? 1}`).join('|')
   const signature = `${customerName}_${totalAmount}_${orderNote}_${itemsSignature}`
   const now = Date.now()
 
-  if (signature === lastPrintSignature && (now - lastPrintTime) < 3000) {
+  if (signature === lastPrintSignature && (now - lastPrintTime) < 2000) {
     console.warn(`[PRINTER] Duplicate print request ignored for: ${customerName} (within ${now - lastPrintTime}ms)`)
-    return
+    return { ok: false, printerName, skippedDuplicate: true, error: 'Aynı fiş 2 saniye içinde tekrar gönderildi.' }
   }
-
-  lastPrintSignature = signature
-  lastPrintTime = now
 
   const orderNo = getNextOrderNumber()
 
   // Process via FIFO queue to avoid overlapping BrowserWindow prints
-  await new Promise<void>((resolve) => {
+  return await new Promise<PrintResult>((resolve) => {
     printQueue.push(async () => {
       try {
-        await printViaElectron(printerName, customerName, time, items, totalAmount, orderNote, waiterName, orderNo)
-      } finally {
-        resolve()
+        const res = await printViaElectron(printerName, customerName, time, items, totalAmount, orderNote, waiterName, orderNo)
+        if (res.ok) {
+          lastPrintSignature = signature
+          lastPrintTime = Date.now()
+        }
+        resolve(res)
+      } catch (err: any) {
+        resolve({ ok: false, printerName, error: err?.message || String(err) })
       }
     })
     processPrintQueue()
@@ -90,17 +102,18 @@ export async function printReceipt(
 async function processPrintQueue() {
   if (isPrintingInProgress || printQueue.length === 0) return
   isPrintingInProgress = true
-  const job = printQueue.shift()
-  if (job) {
-    try {
+  try {
+    const job = printQueue.shift()
+    if (job) {
       await job()
-    } catch (e) {
-      console.error('[PRINTER] Job error:', e)
     }
-  }
-  isPrintingInProgress = false
-  if (printQueue.length > 0) {
-    setTimeout(processPrintQueue, 100)
+  } catch (e) {
+    console.error('[PRINTER] Job error:', e)
+  } finally {
+    isPrintingInProgress = false
+    if (printQueue.length > 0) {
+      setTimeout(processPrintQueue, 100)
+    }
   }
 }
 
@@ -186,6 +199,28 @@ function formatTl(value: number): string {
   return Number(value || 0).toFixed(2).replace('.', ',') + ' TL'
 }
 
+function resolvePrinterName(
+  requestedName: string,
+  printers: Electron.PrinterInfo[]
+): string | null {
+  if (!printers || printers.length === 0) return null
+  const exact = printers.find((p) => p.name === requestedName)
+  if (exact) return exact.name
+
+  const reqLower = requestedName.trim().toLowerCase()
+  const caseMatch = printers.find((p) => p.name.trim().toLowerCase() === reqLower)
+  if (caseMatch) return caseMatch.name
+
+  const isVirtual = (name: string) => /pdf|xps|onenote|fax/i.test(name)
+  const reqIsVirtual = isVirtual(reqLower)
+  const prefixMatch = printers.find((p) => {
+    const pLower = p.name.trim().toLowerCase()
+    if (!reqIsVirtual && isVirtual(pLower)) return false
+    return pLower.startsWith(reqLower) || reqLower.startsWith(pLower)
+  })
+  return prefixMatch ? prefixMatch.name : null
+}
+
 async function printViaElectron(
   printerName: string,
   customerName: string,
@@ -195,11 +230,13 @@ async function printViaElectron(
   orderNote: string = "",
   waiterName: string = "",
   orderNo: string = ""
-) {
+): Promise<PrintResult> {
   const is80mm = systemSettings["RECEIPT_PAPER_WIDTH"] === '80mm'
   const winWidth = is80mm ? 302 : 219
 
-  return new Promise<void>(async (resolve) => {
+  return new Promise<PrintResult>(async (resolve) => {
+    let settled = false
+    let timeoutHandle: NodeJS.Timeout | null = null
     const win = new BrowserWindow({
       show: false,
       width: winWidth,
@@ -211,6 +248,43 @@ async function printViaElectron(
         sandbox: true
       }
     })
+
+    const finish = (result: PrintResult) => {
+      if (settled) return
+      settled = true
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle)
+        timeoutHandle = null
+      }
+      try {
+        if (!win.isDestroyed()) win.destroy()
+      } catch (e) {}
+      resolve(result)
+    }
+
+    timeoutHandle = setTimeout(() => {
+      console.error(`[PRINTER] Print timeout after ${PRINT_TIMEOUT_MS}ms for: ${customerName} (${printerName})`)
+      finish({
+        ok: false,
+        printerName,
+        error: `Yazdırma zaman aşımına uğradı (${PRINT_TIMEOUT_MS / 1000}s). Yazıcı çevrimdışı veya spooler takılmış olabilir.`
+      })
+    }, PRINT_TIMEOUT_MS)
+
+    let availablePrinters: Electron.PrinterInfo[] = []
+    try {
+      availablePrinters = await win.webContents.getPrintersAsync()
+    } catch (e) {
+      console.warn('[PRINTER] getPrintersAsync failed:', e)
+    }
+    const resolvedPrinterName = resolvePrinterName(printerName, availablePrinters)
+    if (!resolvedPrinterName) {
+      const availableNames = availablePrinters.map((p) => p.name)
+      const errMsg = `Seçili yazıcı Windows'ta bulunamadı: ${printerName} (Mevcut: ${availableNames.join(', ') || 'yok'})`
+      console.error('[PRINTER]', errMsg)
+      finish({ ok: false, printerName, error: errMsg })
+      return
+    }
     const receiptTitle = systemSettings["RECEIPT_HEADER_TITLE"] || 'VANTAGE'
     const subheader = systemSettings["RECEIPT_SUBHEADER"] || ''
     const rawFooterText = systemSettings["RECEIPT_FOOTER_TEXT"] !== undefined ? systemSettings["RECEIPT_FOOTER_TEXT"] : 'AFIYET OLSUN'
@@ -281,7 +355,7 @@ async function printViaElectron(
       <head>
         <meta charset="utf-8">
         <style>
-          @page { size: ${is80mm ? '80mm' : '58mm'} auto; margin: 0; }
+          @page { margin: 0; }
           html, body {
             margin: 0;
             padding: 0;
@@ -475,15 +549,24 @@ async function printViaElectron(
       </html>
     `
 
-    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).then(() => {
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).then(async () => {
+      if (settled) return
+      try {
+        await win.webContents.executeJavaScript('document.fonts ? document.fonts.ready.then(() => true) : true')
+      } catch (e) {}
+      await new Promise((r) => setTimeout(r, 60))
+      if (settled) return
+
       win.webContents.print({
         silent: true,
-        deviceName: printerName,
+        deviceName: resolvedPrinterName,
         copies: copies,
         margins: { marginType: 'none' }
       }, async (success, failureReason) => {
+        if (settled) return
         if (!success) {
           console.error("[PRINTER] Printing failed:", failureReason)
+          let fallbackPdf: string | undefined
           try {
             const contentHeightPx = await win.webContents.executeJavaScript('Math.ceil(document.body.scrollHeight)')
             const pdfWidthIn = is80mm ? 3.15 : 2.28
@@ -496,25 +579,26 @@ async function printViaElectron(
             const safeName = normalizeTurkishChars(channelInfo.cleanCustomerName || customerName || 'fis').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32)
             const outPath = path.join(app.getPath('desktop'), `fis_${safeName}_${Date.now()}.pdf`)
             fs.writeFileSync(outPath, pdfData)
+            fallbackPdf = outPath
             console.log("[PRINTER] PDF fallback saved:", outPath)
             shell.openPath(outPath).catch(() => {})
           } catch (pdfErr) {
             console.error("[PRINTER] PDF fallback error:", pdfErr)
           }
+          finish({
+            ok: false,
+            printerName: resolvedPrinterName,
+            error: failureReason || 'Yazdırma başarısız',
+            fallbackPdf
+          })
         } else {
-          console.log("[PRINTER] Printing successful:", customerName)
+          console.log("[PRINTER] Printing successful:", customerName, `[${resolvedPrinterName}]`)
+          finish({ ok: true, printerName: resolvedPrinterName })
         }
-        try {
-          win.destroy()
-        } catch (e) {}
-        resolve()
       })
     }).catch(err => {
       console.error("[PRINTER] LoadURL error:", err)
-      try {
-        win.destroy()
-      } catch (e) {}
-      resolve()
+      finish({ ok: false, printerName: resolvedPrinterName, error: err?.message || String(err) })
     })
   })
 }

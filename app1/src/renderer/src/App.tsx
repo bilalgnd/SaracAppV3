@@ -166,6 +166,18 @@ function App() {
           }
         }).catch(() => {})
       }
+
+      if (action === 'print_error' && data) {
+        Swal.fire({
+          icon: 'error',
+          title: 'Yazdırma Hatası',
+          text: data.error || 'Yazıcıya ulaşılamadı',
+          timer: 6000,
+          background: '#222',
+          color: '#fff',
+          confirmButtonColor: '#ef4444'
+        })
+      }
     }
 
     const handleUpdaterEvent = (action: string, _data?: any) => {

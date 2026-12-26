@@ -449,13 +449,21 @@ function connectWebSocket() {
           saveJson(storePaths.orders, activeOrders);
           broadcastToLocalClients(activeOrders);
         } else if (parsed.action === 'print_order' && parsed.data) {
-          const d = parsed.data;
-          const cname = d.customer_name || d.customerName;
-          const hasPayloadItems = Array.isArray(d.items) && d.items.length > 0;
-          const ord = hasPayloadItems
-            ? d
-            : activeOrders.find(o => o.customer_name === cname || o.customerName === cname);
-          if (ord) {
+          (async () => {
+            const d = parsed.data;
+            const cname = String(d.customer_name || d.customerName || '').trim();
+            const hasPayloadItems = Array.isArray(d.items) && d.items.length > 0;
+            let ord = hasPayloadItems
+              ? d
+              : activeOrders.find(o => String(o?.customer_name || '').trim() === cname || String(o?.customerName || '').trim() === cname);
+            if (!ord && !hasPayloadItems && cname) {
+              await fetchCloudOrders();
+              ord = activeOrders.find(o => String(o?.customer_name || '').trim() === cname || String(o?.customerName || '').trim() === cname);
+            }
+            if (!ord) {
+              sendLogToServer('warning', `Yazdırma isteği alındı ancak sipariş bulunamadı: ${cname || 'bilinmiyor'}`);
+              return;
+            }
             const custName = ord.customer_name || ord.customerName || 'Masa';
             const normalizedItems = (ord.items || []).map((it: any) => ({
               ...it,
@@ -465,25 +473,38 @@ function connectWebSocket() {
             const totalAmt = Number(ord.total_amount ?? ord.totalAmount ?? ord.total) || 0;
             const noteStr = ord.order_note || ord.orderNote || ord.note || '';
             const waiterStr = ord.createdBy || ord.garson || '';
-            if (!systemSettings["YAZICI_ADI"]) {
-              sendLogToServer('warning', `Yazdırma isteği alındı (${custName}) ancak App1 yazıcısı ayarlı değil!`);
-            } else {
-              printReceipt(
+            try {
+              const result = await printReceipt(
                 custName,
                 ord.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
                 normalizedItems,
                 totalAmt,
                 noteStr,
                 waiterStr
-              ).then(() => {
-                sendLogToServer('success', `Uzaktan fiş yazdırıldı: ${custName} (${totalAmt} TL)`);
-              }).catch((err: any) => {
-                sendLogToServer('error', `Uzaktan fiş yazdırma hatası (${custName}): ${err?.message || err}`);
-              });
+              );
+              if (result.ok) {
+                sendLogToServer('success', `Uzaktan fiş yazdırıldı: ${custName} (${totalAmt} TL) [${result.printerName}]`);
+              } else if (!result.skippedDuplicate) {
+                const errText = result.error || 'Bilinmeyen hata';
+                sendLogToServer('error', `Uzaktan fiş yazdırma hatası (${custName}): ${errText}`);
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.webContents.send('server-event', {
+                    action: 'print_error',
+                    data: { customerName: custName, error: errText, fallbackPdf: result.fallbackPdf }
+                  });
+                }
+              }
+            } catch (err: any) {
+              const errText = err?.message || String(err);
+              sendLogToServer('error', `Uzaktan fiş yazdırma hatası (${custName}): ${errText}`);
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('server-event', {
+                  action: 'print_error',
+                  data: { customerName: custName, error: errText }
+                });
+              }
             }
-          } else {
-            sendLogToServer('warning', `Yazdırma isteği alındı ancak sipariş bulunamadı: ${cname || 'bilinmiyor'}`);
-          }
+          })();
         } else if (['order_received', 'update_status', 'request_update', 'order_status_change', 'siparis', 'new_order'].includes(parsed.action)) {
           fetchCloudOrders();
         }
@@ -747,22 +768,54 @@ function startLocalApi() {
 
   expressApp.post('/yazdir', async (req, res) => {
     try {
-      const cname = req.body?.customer_name || req.body?.customerName;
-      let order = activeOrders.find(o => o.customer_name === cname);
-      if (!order && req.body?.items) order = req.body;
-      if (order) {
-        await printReceipt(
-          order.customer_name || order.customerName || 'Masa',
-          order.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-          order.items || [],
-          order.total_amount || order.totalAmount || 0,
-          order.order_note || '',
-          order.createdBy || order.garson || ''
-        );
+      const cname = String(req.body?.customer_name || req.body?.customerName || '').trim();
+      const hasBodyItems = Array.isArray(req.body?.items) && req.body.items.length > 0;
+      let order = hasBodyItems
+        ? req.body
+        : activeOrders.find(o => String(o?.customer_name || '').trim() === cname || String(o?.customerName || '').trim() === cname);
+      if (!order && !hasBodyItems && cname) {
+        await fetchCloudOrders();
+        order = activeOrders.find(o => String(o?.customer_name || '').trim() === cname || String(o?.customerName || '').trim() === cname);
       }
-      res.json({ success: true });
+      if (!order) {
+        sendLogToServer('warning', `Yerel ağdan yazdırma isteği alındı ancak sipariş bulunamadı: ${cname || 'bilinmiyor'}`);
+        return res.status(404).json({ success: false, error: 'Sipariş bulunamadı' });
+      }
+      const custName = order.customer_name || order.customerName || 'Masa';
+      const normalizedItems = (order.items || []).map((it: any) => ({
+        ...it,
+        quantity: Number(it.quantity ?? it.qty) || 1,
+        price: Number(it.price) || 0
+      }));
+      const totalAmt = Number(order.total_amount ?? order.totalAmount ?? order.total) || 0;
+      const noteStr = order.order_note || order.orderNote || order.note || '';
+      const waiterStr = order.createdBy || order.garson || '';
+      const result = await printReceipt(
+        custName,
+        order.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+        normalizedItems,
+        totalAmt,
+        noteStr,
+        waiterStr
+      );
+      if (result.ok) {
+        sendLogToServer('success', `Yerel ağdan fiş yazdırıldı: ${custName} (${totalAmt} TL) [${result.printerName}]`);
+        return res.json({ success: true });
+      } else {
+        const errText = result.error || 'Bilinmeyen hata';
+        if (!result.skippedDuplicate) {
+          sendLogToServer('error', `Yerel ağ fiş yazdırma hatası (${custName}): ${errText}`);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('server-event', {
+              action: 'print_error',
+              data: { customerName: custName, error: errText, fallbackPdf: result.fallbackPdf }
+            });
+          }
+        }
+        return res.status(500).json({ success: false, error: errText });
+      }
     } catch (e: any) {
-      res.status(500).json({ error: e.message });
+      return res.status(500).json({ success: false, error: e.message });
     }
   });
 
@@ -1398,16 +1451,32 @@ app.whenReady().then(() => {
 
   ipcMain.on('print-receipt', async (_, data) => {
     const custName = data.customerName || data.customer_name || 'Bilinmiyor'
-    const total = data.totalAmount || data.total_amount || 0
-    sendLogToServer('success', `Adisyon yazdırıldı: ${custName} (${total} TL)`)
-    await printReceipt(
+    const normalizedItems = (data.items || []).map((it: any) => ({
+      ...it,
+      quantity: Number(it.quantity ?? it.qty) || 1,
+      price: Number(it.price) || 0
+    }))
+    const total = Number(data.totalAmount ?? data.total_amount ?? data.total) || 0
+    const result = await printReceipt(
       custName,
       data.time || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
-      data.items || [],
+      normalizedItems,
       total,
       data.order_note || data.orderNote || "",
       data.createdBy || data.garson || ""
     )
+    if (result.ok) {
+      sendLogToServer('success', `Adisyon yazdırıldı: ${custName} (${total} TL) [${result.printerName}]`)
+    } else if (!result.skippedDuplicate) {
+      const errText = result.error || 'Bilinmeyen hata'
+      sendLogToServer('error', `Adisyon yazdırma hatası (${custName}): ${errText}${result.fallbackPdf ? ' (PDF kaydedildi)' : ''}`)
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('server-event', {
+          action: 'print_error',
+          data: { customerName: custName, error: errText, fallbackPdf: result.fallbackPdf }
+        })
+      }
+    }
   })
 
   ipcMain.on('send-update-to-phones', () => {})
