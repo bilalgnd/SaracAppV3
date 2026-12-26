@@ -1,7 +1,7 @@
 {
   "name": "vantage",
   "productName": "Vantage",
-  "version": "8.0.5",
+  "version": "8.0.6",
   "description": "An Electron application with React and TypeScript",
   "main": "./out/main/index.js",
   "author": "example.com",

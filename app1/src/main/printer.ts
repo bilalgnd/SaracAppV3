@@ -232,16 +232,13 @@ async function printViaElectron(
   orderNo: string = ""
 ): Promise<PrintResult> {
   const is80mm = systemSettings["RECEIPT_PAPER_WIDTH"] === '80mm'
-  const winWidth = is80mm ? 302 : 219
+  const receiptWidth = is80mm ? '70mm' : '48mm'
 
   return new Promise<PrintResult>(async (resolve) => {
     let settled = false
     let timeoutHandle: NodeJS.Timeout | null = null
     const win = new BrowserWindow({
       show: false,
-      width: winWidth,
-      height: 600,
-      useContentSize: true,
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
@@ -354,20 +351,20 @@ async function printViaElectron(
       <html>
       <head>
         <meta charset="utf-8">
+        <title>Fis ${escapeHtml(orderNo || '')} ${escapeHtml(channelInfo.cleanCustomerName || '')}</title>
         <style>
           @page { margin: 0; }
           html, body {
             margin: 0;
             padding: 0;
-            width: 100%;
+            width: ${receiptWidth};
             background: #fff;
             color: #000;
           }
           .receipt {
-            width: 100%;
-            max-width: ${is80mm ? '76mm' : '54mm'};
-            margin: 0 auto;
-            padding: 2.5mm 2.5mm 3mm;
+            width: ${receiptWidth};
+            margin: 0;
+            padding: 2mm 2.5mm 3mm;
             box-sizing: border-box;
             font-family: 'Consolas', 'Courier New', monospace;
             font-size: ${baseFontSize}px;
