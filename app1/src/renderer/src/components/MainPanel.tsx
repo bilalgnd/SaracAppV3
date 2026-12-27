@@ -375,24 +375,71 @@ function TablesGrid() {
           Tümünü Sil
         </button>
       </div>
-      <div className="grid-cards">
+      <div className="grid-cards orders-grid">
         {orders.map((order, idx) => {
           const isEditing = editingOrderIndex === idx
+          const parseCustTag = (rawNotes?: string) => {
+            let n = String(rawNotes || '')
+            const isNew = n.includes('[YENİ]')
+            n = n.replace(/\[YENİ\]/g, '').trim()
+            const m = /^\[([^\]]+)\]\s*(.*)$/.exec(n)
+            if (m) {
+              return { customer: m[1].trim(), cleanNote: m[2].trim(), isNew }
+            }
+            return { customer: null as string | null, cleanNote: n, isNew }
+          }
+          const isTgoOrd = order.platform === 'trendyol' || String(order.customer_name || '').includes('(TGO)') || Boolean(order.packageStatus || order.tgo_status)
+          const isPaketOrd = isTgoOrd || String(order.order_note || '').toLowerCase().includes('paket')
+          const rawSt = String(order.packageStatus || order.tgo_status || order.trendyol_status || order.status || 'waiting').trim().toLowerCase()
+          const stInfo = (() => {
+            if (rawSt.includes('cancel') || rawSt.includes('iptal') || rawSt.includes('reject')) return { key: 'cancelled', label: 'İptal', bg: 'rgba(239,68,68,0.2)', color: '#f87171', border: 'rgba(239,68,68,0.45)' }
+            if (rawSt.includes('deliver') || rawSt.includes('teslim') || rawSt.includes('tamamlan')) return { key: 'delivered', label: 'Teslim Edildi', bg: 'rgba(0,150,136,0.22)', color: '#4db6ac', border: 'rgba(0,150,136,0.5)' }
+            if (rawSt.includes('ship') || rawSt.includes('yola') || rawSt.includes('on_the_way') || rawSt.includes('gönder')) return { key: 'yola_cikti', label: 'Yola Çıktı', bg: 'rgba(33,150,243,0.22)', color: '#64b5f6', border: 'rgba(33,150,243,0.5)' }
+            if (rawSt === 'served' || rawSt.includes('servis')) return { key: 'served', label: 'Servis Edildi', bg: 'rgba(16,185,129,0.22)', color: '#34d399', border: 'rgba(16,185,129,0.5)' }
+            if (rawSt === 'prepared' || rawSt.includes('hazırlandı') || rawSt === 'hazir' || rawSt === 'ready' || rawSt.includes('invoice')) return { key: 'prepared', label: 'Hazırlandı', bg: 'rgba(76,175,80,0.22)', color: '#81c784', border: 'rgba(76,175,80,0.5)' }
+            if (rawSt.includes('prepar') || rawSt.includes('approv') || rawSt.includes('pick') || rawSt.includes('hazırlan')) return { key: 'preparing', label: 'Hazırlanıyor', bg: 'rgba(245,158,11,0.22)', color: '#fbbf24', border: 'rgba(245,158,11,0.5)' }
+            return { key: 'waiting', label: 'Bekliyor', bg: 'rgba(156,163,175,0.16)', color: '#d1d5db', border: 'rgba(156,163,175,0.35)' }
+          })()
+          const setOrderStatusAt = (nextSt: string) => {
+            const newOrders = orders.map((o, oi) => oi === idx ? { ...o, status: nextSt } : o)
+            window.api.saveOrders(newOrders)
+            setOrders(newOrders)
+          }
+          const toggleItemsStatusAt = (origIndices: number[], curSt: string) => {
+            const nextItemSt = curSt === 'served' ? 'pending' : (curSt === 'prepared' ? 'served' : 'prepared')
+            const newOrders = orders.map((o, oi) => {
+              if (oi !== idx) return o
+              const nextItems = (o.items || []).map((it, ii) => origIndices.includes(ii) ? { ...it, itemStatus: nextItemSt } : it)
+              const allServed = nextItems.length > 0 && nextItems.every((it) => String(it.itemStatus || '').toLowerCase() === 'served')
+              let nextOrderSt = o.status
+              if (allServed) {
+                nextOrderSt = isPaketOrd ? 'yola_cikti' : 'served'
+              } else if (String(o.status || '').toLowerCase() === 'served' || String(o.status || '').toLowerCase() === 'yola_cikti') {
+                nextOrderSt = 'prepared'
+              }
+              return { ...o, items: nextItems, status: nextOrderSt }
+            })
+            window.api.saveOrders(newOrders)
+            setOrders(newOrders)
+          }
+          const finalBtnTarget = isPaketOrd ? 'yola_cikti' : 'served'
+          const finalBtnLabel = isPaketOrd ? 'Yola Çıktı' : 'Servis Edildi'
+          const showTopStatusPill = !['preparing', 'prepared', 'yola_cikti', 'served'].includes(stInfo.key)
+          const hasCreatorPill = Boolean(order.createdBy && order.createdBy !== 'Kasa')
           return (
             <div 
               key={idx} 
-              className={`table-card ${isEditing ? 'editing' : ''}`}
+              className={`table-card order-card-v2 ${isEditing ? 'editing' : ''}`}
               style={order.color ? { borderColor: order.color } : {}}
               onPointerDown={(e) => handlePointerDown(e, idx)}
               onPointerMove={handlePointerMove}
               onPointerUp={(e) => handlePointerUp(e, idx)}
             >
-              {order.status === 'prepared' && (
-                <div style={{ position: 'absolute', top: 10, left: 10, fontSize: 24, color: 'var(--success)' }}>✔</div>
-              )}
               {isEditing && (
                 <button 
-                  style={{ position: 'absolute', top: 10, right: 10, background: 'var(--danger)', color: 'white', border: 'none', borderRadius: '50%', width: 24, height: 24, cursor: 'pointer' }}
+                  style={{ position: 'absolute', top: 10, right: 10, background: 'var(--danger)', color: 'white', border: 'none', borderRadius: '50%', width: 24, height: 24, cursor: 'pointer', zIndex: 2 }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
                   onClick={async (e) => { 
                     e.stopPropagation(); 
                     if (await customConfirm(`${order.customer_name} masasını iptal edip silmek istediğinize emin misiniz?`)) {
@@ -412,60 +459,157 @@ function TablesGrid() {
                   ✖
                 </button>
               )}
-              <div className="table-name">{order.customer_name}</div>
-              {order.createdBy && order.createdBy !== 'Kasa' && (
-                <div style={{
-                  display: 'inline-block',
-                  fontSize: '11px',
-                  fontWeight: 'bold',
-                  color: '#fff',
-                  backgroundColor: order.color || '#10b981',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  marginBottom: '6px',
-                  boxShadow: '0 2px 6px rgba(0,0,0,0.3)'
-                }}>
-                  👤 {order.createdBy}
-                </div>
-              )}
+              <div className="tc-header">
+                <div className="table-name">{order.customer_name}</div>
+                {(showTopStatusPill || hasCreatorPill) && (
+                  <div className="tc-meta-row">
+                    {showTopStatusPill && (
+                      <span
+                        className="tc-status-pill"
+                        style={{
+                          color: stInfo.color,
+                          backgroundColor: stInfo.bg,
+                          border: `1px solid ${stInfo.border}`
+                        }}
+                      >
+                        {stInfo.label}
+                      </span>
+                    )}
+                    {hasCreatorPill && (
+                      <span
+                        className="tc-creator-pill"
+                        style={{ backgroundColor: order.color || '#10b981' }}
+                      >
+                        👤 {order.createdBy}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
               {order.order_note && (
-                <div style={{ color: 'var(--success)', fontSize: '13px', fontWeight: 'bold', marginBottom: '5px', whiteSpace: 'pre-wrap', textAlign: 'center', lineHeight: 1.35 }}>
+                <div className="tc-note-box">
                   📝 {formatOrderNote(order.order_note)}
                 </div>
               )}
-              <div className="order-modal-body" style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 5, lineHeight: 1.3, maxHeight: '170px', overflowY: 'auto', paddingRight: 2 }}>
+              <div className="order-modal-body tc-items-list">
                 {(() => {
-                  const groupedMap = new Map<string, { name: string; portion?: string; notes?: string; quantity: number }>()
-                  for (const it of order.items) {
+                  type GroupedRow = { name: string; portion: string; cleanNote: string; customer: string | null; quantity: number; origIndices: number[]; itemStatus: string }
+                  const groupedMap = new Map<string, GroupedRow>()
+                  let hasAnyCustomerTag = false
+                  ;(order.items || []).forEach((it, origIdx) => {
                     const qty = it.quantity || 1
                     const portion = (it.portion && it.portion !== 'Standart') ? it.portion : ''
-                    const notes = it.notes ? String(it.notes).trim() : ''
-                    const key = `${it.name}|${portion}|${notes}`
+                    const parsed = parseCustTag(it.notes)
+                    if (parsed.customer) hasAnyCustomerTag = true
+                    const iSt = String(it.itemStatus || 'pending').toLowerCase()
+                    const key = `${parsed.customer || ''}|${it.name}|${portion}|${parsed.cleanNote}|${iSt}`
                     if (groupedMap.has(key)) {
-                      groupedMap.get(key)!.quantity += qty
+                      const g = groupedMap.get(key)!
+                      g.quantity += qty
+                      g.origIndices.push(origIdx)
                     } else {
-                      groupedMap.set(key, { name: it.name, portion, notes, quantity: qty })
+                      groupedMap.set(key, {
+                        name: it.name,
+                        portion,
+                        cleanNote: parsed.cleanNote,
+                        customer: parsed.customer,
+                        quantity: qty,
+                        origIndices: [origIdx],
+                        itemStatus: iSt
+                      })
                     }
-                  }
-                  return Array.from(groupedMap.values()).map((it, i) => (
-                    <div key={i} style={{ marginBottom: 3 }}>
-                      <span style={{ color: '#fff', fontWeight: it.quantity > 1 ? '700' : '500' }}>
-                        {it.quantity > 1 && (
-                          <span style={{ color: 'var(--primary)', fontWeight: '800', marginRight: 4, backgroundColor: 'rgba(245, 78, 78, 0.15)', padding: '1px 5px', borderRadius: '4px', fontSize: '11px' }}>
-                            {it.quantity}x
+                  })
+                  const allRows = Array.from(groupedMap.values())
+                  const renderRow = (it: GroupedRow, i: number) => {
+                    const isPrep = it.itemStatus === 'prepared'
+                    const isServ = it.itemStatus === 'served'
+                    const toggleCls = `tc-item-toggle${isServ ? ' is-served' : (isPrep ? ' is-prepared' : '')}`
+                    return (
+                      <div key={i} className={`tc-item-row${isServ ? ' is-served' : ''}`}>
+                        <div className="tc-item-text">
+                          <span style={{ color: '#fff', fontWeight: it.quantity > 1 ? 700 : 600 }}>
+                            {it.quantity > 1 && (
+                              <span className="tc-item-qty">
+                                {it.quantity}x
+                              </span>
+                            )}
+                            {it.name}
                           </span>
-                        )}
-                        {it.name}
-                      </span>
-                      {it.portion && <span style={{ color: '#aaa', marginLeft: 4 }}>({it.portion})</span>}
-                      {it.notes && <div style={{ color: '#ff5252', fontSize: 11, paddingLeft: 8 }}>- {it.notes}</div>}
+                          {it.portion && <span className="tc-item-portion">({it.portion})</span>}
+                          {it.cleanNote && <div className="tc-item-note">- {it.cleanNote}</div>}
+                        </div>
+                        <button
+                          type="button"
+                          className={toggleCls}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onPointerUp={(e) => e.stopPropagation()}
+                          onClick={(e) => { e.stopPropagation(); toggleItemsStatusAt(it.origIndices, it.itemStatus) }}
+                          title="Ürün durumunu değiştir (Bekliyor → Hazır → Servis)"
+                          aria-label={isServ ? 'Servis edildi' : (isPrep ? 'Hazır' : 'Hazır olarak işaretle')}
+                        >
+                          {isServ ? (
+                            '✓✓ Servis'
+                          ) : isPrep ? (
+                            '✓ Hazır'
+                          ) : (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <polyline points="20 6 9 17 4 12" />
+                            </svg>
+                          )}
+                        </button>
+                      </div>
+                    )
+                  }
+                  if (!hasAnyCustomerTag) {
+                    return allRows.map((it, i) => renderRow(it, i))
+                  }
+                  const byCust = new Map<string, GroupedRow[]>()
+                  for (const row of allRows) {
+                    const gKey = row.customer || 'Genel'
+                    if (!byCust.has(gKey)) byCust.set(gKey, [])
+                    byCust.get(gKey)!.push(row)
+                  }
+                  return Array.from(byCust.entries()).map(([custName, rows], gi) => (
+                    <div key={gi} className="tc-cust-group">
+                      <div className="tc-cust-title">👤 {custName}</div>
+                      {rows.map((it, i) => renderRow(it, i))}
                     </div>
                   ))
                 })()}
               </div>
-              {isEditing && <div style={{ fontSize: 11, color: 'var(--primary)', marginBottom: 5 }}>(Düzenleniyor)</div>}
-              <div className="table-total">{order.total_amount} ₺</div>
-              <div className="table-time">Saat: {order.time}</div>
+              {isEditing && <div className="tc-editing-hint">(Düzenleniyor)</div>}
+              <div className="tc-footer-meta">
+                <div className="table-time">Saat: {order.time}</div>
+                <div className="table-total">{order.total_amount} ₺</div>
+              </div>
+              <div
+                className="tc-status-seg"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {[
+                  { key: 'preparing', label: 'Hazırlanıyor' },
+                  { key: 'prepared', label: 'Hazırlandı' },
+                  { key: finalBtnTarget, label: finalBtnLabel }
+                ].map((opt) => {
+                  const isActive = stInfo.key === opt.key
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={`tc-seg-btn st-${opt.key}${isActive ? ' is-active' : ''}`}
+                      aria-pressed={isActive}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (!isActive) setOrderStatusAt(opt.key)
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           )
         })}

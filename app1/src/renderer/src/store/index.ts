@@ -7,14 +7,21 @@ export interface OrderItem {
   notes: string
   quantity?: number
   options?: string[]
+  itemStatus?: 'pending' | 'prepared' | 'served' | string
 }
 
 export interface Order {
+  id?: string
+  webOrderId?: string
+  platform?: string
   customer_name: string
   time: string
   items: OrderItem[]
   total_amount: number
-  status: 'waiting' | 'prepared' | 'served' | 'Tamamlandı' | 'İptal'
+  status: string
+  packageStatus?: string
+  tgo_status?: string
+  trendyol_status?: string
   color?: string
   createdBy?: string
   packageId?: string

@@ -654,7 +654,36 @@
             display: none !important;
         }
 
-    </style>
+    
+        .tv-cust-group {
+            background: rgba(255,255,255,0.035);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 10px;
+            padding: 6px 8px;
+            margin-bottom: 8px;
+        }
+        .tv-cust-head {
+            font-size: 12px;
+            font-weight: 900;
+            color: #fbbf24;
+            margin-bottom: 5px;
+            letter-spacing: 0.3px;
+        }
+        .tv-item-st {
+            display: inline-block;
+            font-size: 10px;
+            font-weight: 900;
+            padding: 1px 6px;
+            border-radius: 999px;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        .tv-item-st.prep { background: rgba(245,158,11,0.22); color: #fbbf24; border: 1px solid rgba(245,158,11,0.5); }
+        .tv-item-st.serv { background: rgba(16,185,129,0.22); color: #34d399; border: 1px solid rgba(16,185,129,0.5); }
+        .item.is-served { opacity: 0.52; }
+        .item.is-served .item-name { text-decoration: line-through; }
+        .item.is-prepared { border-color: rgba(245,158,11,0.65) !important; }
+</style>
 </head>
 <body>
     <div id="bgWallpaper"></div>
@@ -1125,26 +1154,37 @@ function formatOrderNote(note) {
                     card.style.borderColor = order.color;
                 }
 
+                function parseTvCustomerTag(rawNotes) {
+                    let n = String(rawNotes || '');
+                    let isNew = n.includes('[YENİ]');
+                    n = n.replace(/\[YENİ\]/g, '').trim();
+                    const m = /^\[([^\]]+)\]\s*(.*)$/.exec(n);
+                    if (m) return { customer: m[1].trim(), cleanNote: m[2].trim(), isNew };
+                    return { customer: '', cleanNote: n, isNew };
+                }
+
                 let itemsHtml = '';
-                if(order.items) {
-                    const grouped = {};
+                if (order.items && order.items.length > 0) {
+                    const grouped = new Map();
+                    let hasCustomerTags = false;
                     order.items.forEach(item => {
-                        const key = `${item.name}_${item.portion}_${item.notes || ''}`;
-                        if (!grouped[key]) {
-                            grouped[key] = { count: 0, item: item };
+                        const parsed = parseTvCustomerTag(item.notes);
+                        if (parsed.customer) hasCustomerTags = true;
+                        const iSt = String(item.itemStatus || 'pending').toLowerCase();
+                        const key = `${parsed.customer}_${item.name}_${item.portion}_${parsed.cleanNote}_${iSt}`;
+                        if (!grouped.has(key)) {
+                            grouped.set(key, { count: 0, item, parsed, itemStatus: iSt });
                         }
-                        grouped[key].count++;
+                        grouped.get(key).count += Math.max(1, Number(item.quantity) || 1);
                     });
-                    
-                    Object.values(grouped).forEach(g => {
+                    const renderTvRow = (g) => {
                         const item = g.item;
                         const count = g.count;
-                        let isNew = item.notes && item.notes.includes('[YENİ]');
-                        let displayNotes = item.notes ? item.notes.replace('[YENİ]', '').trim() : '';
-                        let notlar = displayNotes ? `<div class="item-notes">${escapeHtml(displayNotes)}</div>` : '';
-                        let prefix = count > 1 ? `${count}x ` : '';
-                        let porsiyonStr = (item.portion && item.portion !== 'Standart') ? ` <span class="portion-badge">(${escapeHtml(item.portion)})</span>` : '';
-                        
+                        const isNew = g.parsed.isNew;
+                        const displayNotes = g.parsed.cleanNote;
+                        const notlar = displayNotes ? `<div class="item-notes">${escapeHtml(displayNotes)}</div>` : '';
+                        const prefix = count > 1 ? `${count}x ` : '';
+                        const porsiyonStr = (item.portion && item.portion !== 'Standart') ? ` <span class="portion-badge">(${escapeHtml(item.portion)})</span>` : '';
                         let categoryClass = '';
                         let catColor = '#555';
                         const nameLower = (item.name || '').toLowerCase();
@@ -1155,31 +1195,49 @@ function formatOrderNote(note) {
                             categoryClass = ' drink';
                             catColor = '#8BC34A';
                         }
-                        
-                        let highlightStyle = isNew ? ` animation: pulseNew 1.5s infinite; border: 2px solid ${catColor}; border-left-width: 5px;` : '';
-                        let newBadge = isNew ? ` <span style="color:${catColor}; font-size: 14px; font-weight: 900;">(YENİ)</span>` : '';
-                        
-                        itemsHtml += `
+                        if (g.itemStatus === 'served') categoryClass += ' is-served';
+                        else if (g.itemStatus === 'prepared') categoryClass += ' is-prepared';
+                        const itemStBadge = g.itemStatus === 'served'
+                            ? '<span class="tv-item-st serv">✓✓ Servis</span>'
+                            : (g.itemStatus === 'prepared' ? '<span class="tv-item-st prep">✓ Hazır</span>' : '');
+                        const highlightStyle = isNew ? ` animation: pulseNew 1.5s infinite; border: 2px solid ${catColor}; border-left-width: 5px;` : '';
+                        const newBadge = isNew ? ` <span style="color:${catColor}; font-size: 14px; font-weight: 900;">(YENİ)</span>` : '';
+                        return `
                             <div class="item${categoryClass}" style="${highlightStyle}">
-                                <div class="item-name">${prefix}${escapeHtml(item.name)}${porsiyonStr}${newBadge}</div>
+                                <div class="item-name">${prefix}${escapeHtml(item.name)}${porsiyonStr}${newBadge}${itemStBadge}</div>
                                 ${notlar}
                             </div>
                         `;
-                    });
+                    };
+                    const allG = Array.from(grouped.values());
+                    if (!hasCustomerTags) {
+                        itemsHtml = allG.map(renderTvRow).join('');
+                    } else {
+                        const byCust = new Map();
+                        allG.forEach(g => {
+                            const ck = g.parsed.customer || 'Genel';
+                            if (!byCust.has(ck)) byCust.set(ck, []);
+                            byCust.get(ck).push(g);
+                        });
+                        byCust.forEach((rows, ck) => {
+                            itemsHtml += `<div class="tv-cust-group"><div class="tv-cust-head">👤 ${escapeHtml(ck)}</div>${rows.map(renderTvRow).join('')}</div>`;
+                        });
+                    }
                 }
 
                 let stLower = (order.packageStatus || order.tgo_status || order.trendyol_status || order.status || '').toLowerCase();
                 let isCancelled = stLower.includes('cancel') || stLower.includes('iptal') || stLower.includes('reject');
                 let isDelivered = stLower.includes('deliver') || stLower.includes('teslim') || stLower.includes('tamamlan');
-                let isShipped = stLower.includes('ship') || stLower.includes('yola') || stLower.includes('gönder');
-                let isPrepared = stLower.includes('prepared') || stLower.includes('hazırlandı') || stLower.includes('hazır') || stLower.includes('invoice') || stLower.includes('fatura');
+                let isServed = stLower === 'served' || stLower.includes('servis');
+                let isShipped = stLower.includes('ship') || stLower.includes('yola') || stLower.includes('on_the_way') || stLower.includes('gönder');
+                let isPrepared = stLower === 'prepared' || stLower.includes('hazırlandı') || stLower === 'hazir' || stLower === 'ready' || stLower.includes('invoice') || stLower.includes('fatura');
                 let isPreparing = stLower.includes('prepar') || stLower.includes('approv') || stLower.includes('pick') || stLower.includes('hazırlan');
-                let isFinished = isPrepared || isShipped || isDelivered;
+                let isCollapsed = isServed || isShipped || isDelivered || isCancelled;
 
-                let titlePrefix = isFinished ? '<span style="color:#4CAF50; font-weight:bold; margin-right:8px;">✔</span>' : '';
+                let titlePrefix = (isPrepared || isServed || isShipped || isDelivered) ? '<span style="color:#4CAF50; font-weight:bold; margin-right:6px;">✔</span>' : '';
 
                 let orderBodyHtml = '';
-                if (!isFinished) {
+                if (!isCollapsed) {
                     let displayNote = formatOrderNote(order.order_note || '');
                     orderBodyHtml = `
                         ${displayNote ? `<div class="order-note-box">${escapeHtml(displayNote)}</div>` : ''}
@@ -1199,35 +1257,19 @@ function formatOrderNote(note) {
                     .replace(/\bKat\b/gi, 'K:')
                     .replace(/\bMahallesi\b|\bMahalle\b|\bMah\b/gi, 'Mh.');
 
-                // Trendyol / TGO Order Status Badge
-                const isTrendyol = (order.color === '#FF9800') ||
-                    (order.customer_name && (
-                        order.customer_name.includes('(TGO)') ||
-                        order.customer_name.toLowerCase().includes('trendyol') ||
-                        order.customer_name.toLowerCase().includes('tgo')
-                    )) || order.platform === 'trendyol' || order.packageStatus || order.tgo_status;
-
-                let trendyolBadgeHtml = '';
-                if (isTrendyol) {
-                    if (isCancelled) {
-                        trendyolBadgeHtml = ' <span style="background-color:#F44336; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">İPTAL</span>';
-                    } else if (isDelivered) {
-                        trendyolBadgeHtml = ' <span style="background-color:#009688; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">TESLİM EDİLDİ</span>';
-                    } else if (isShipped) {
-                        trendyolBadgeHtml = ' <span style="background-color:#2196F3; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">YOLA ÇIKTI</span>';
-                    } else if (isPrepared) {
-                        trendyolBadgeHtml = ' <span style="background-color:#4CAF50; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">HAZIRLANDI</span>';
-                    } else if (isPreparing) {
-                        trendyolBadgeHtml = ' <span style="background-color:#FF9800; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">HAZIRLANIYOR</span>';
-                    } else {
-                        // Yeni / Kabul edilen sipariş
-                        trendyolBadgeHtml = ' <span style="background-color:#FF9800; color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;">KABUL EDİLDİ</span>';
-                    }
-                }
+                let statusBadgeHtml = '';
+                const bStyle = 'color:#fff; font-size:11px; font-weight:900; padding:2px 7px; border-radius:4px; margin-left:6px; letter-spacing:0.5px; vertical-align:middle;';
+                if (isCancelled) statusBadgeHtml = ` <span style="background-color:#F44336; ${bStyle}">İPTAL</span>`;
+                else if (isDelivered) statusBadgeHtml = ` <span style="background-color:#009688; ${bStyle}">TESLİM EDİLDİ</span>`;
+                else if (isServed) statusBadgeHtml = ` <span style="background-color:#059669; ${bStyle}">SERVİS EDİLDİ</span>`;
+                else if (isShipped) statusBadgeHtml = ` <span style="background-color:#2196F3; ${bStyle}">YOLA ÇIKTI</span>`;
+                else if (isPrepared) statusBadgeHtml = ` <span style="background-color:#4CAF50; ${bStyle}">HAZIRLANDI</span>`;
+                else if (isPreparing) statusBadgeHtml = ` <span style="background-color:#FF9800; ${bStyle}">HAZIRLANIYOR</span>`;
+                else statusBadgeHtml = ` <span style="background-color:#64748B; ${bStyle}">BEKLİYOR</span>`;
 
                 card.innerHTML = `
-                    <div class="order-header" ${isFinished ? 'style="margin-bottom: 0; padding-bottom: 0; border-bottom: none;"' : ''}>
-                        <div class="order-title">${titlePrefix}${escapeHtml(titleName)} ${order.is_updated ? '<span style="font-size: 0.6em; color: #FF9800;">(Eklendi)</span>' : ''}${trendyolBadgeHtml}</div>
+                    <div class="order-header" ${isCollapsed ? 'style="margin-bottom: 0; padding-bottom: 0; border-bottom: none;"' : ''}>
+                        <div class="order-title">${titlePrefix}${escapeHtml(titleName)} ${order.is_updated ? '<span style="font-size: 0.6em; color: #FF9800;">(Eklendi)</span>' : ''}${statusBadgeHtml}</div>
                         <div class="order-time">
                             ${order.total_amount ? `<span class="price-badge">${escapeHtml(order.total_amount)}₺</span>` : ''}
                             ${order.time ? `<span class="time-badge">${escapeHtml(order.time)}</span>` : ''}
@@ -1545,8 +1587,6 @@ function formatOrderNote(note) {
                 const totalRes = await fetch(`/daily_total${shopQueryQ}`);
                 if (totalRes.status === 200) {
                     const totalData = await totalRes.json();
-                    const dailyTotalEl = document.getElementById('dailyTotalText');
-                    if (dailyTotalEl) dailyTotalEl.innerText = parseFloat(totalData.total || 0).toLocaleString('tr-TR') + ' ₺';
                     if (totalData.screensaver && totalData.screensaver !== screensaverMode) {
                         screensaverMode = totalData.screensaver;
                         if (isCurrentlyIdle) {

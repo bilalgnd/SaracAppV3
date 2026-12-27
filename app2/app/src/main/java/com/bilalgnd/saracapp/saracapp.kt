@@ -112,7 +112,8 @@ data class SiparisKalemi(
     @SerializedName("name") val urunAd: String,
     @SerializedName("portion") val detay: String,
     @SerializedName("price") val fiyat: Int,
-    @SerializedName("notes") val notlar: String
+    @SerializedName("notes") val notlar: String,
+    @SerializedName("itemStatus") val itemStatus: String? = null
 )
 
 data class Adisyon(
@@ -124,7 +125,11 @@ data class Adisyon(
     @SerializedName("order_note") val siparisNotu: String? = null,
     @SerializedName("color") val renk: String? = null,
     @SerializedName("createdBy") val createdBy: String? = null,
-    @SerializedName("is_updated") val isUpdated: Boolean? = null
+    @SerializedName("is_updated") val isUpdated: Boolean? = null,
+    @SerializedName("platform") val platform: String? = null,
+    @SerializedName("packageStatus") val packageStatus: String? = null,
+    @SerializedName("tgo_status") val tgoStatus: String? = null,
+    @SerializedName("trendyol_status") val trendyolStatus: String? = null
 )
 
 data class PairResponse(
@@ -1767,6 +1772,79 @@ fun AnaEkran() {
                                     }
                                 }
                             },
+                            durumDegistirClick = { yeniDurum ->
+                                val index = aktifSiparisler.indexOfFirst { it.musteriAdi == adisyon.musteriAdi }
+                                if (index != -1) {
+                                    aktifSiparisler[index] = aktifSiparisler[index].copy(durum = yeniDurum)
+                                    hafiza.aktifMasalariKaydet(aktifSiparisler)
+                                }
+                                CoroutineScope(Dispatchers.IO).launch {
+                                    try {
+                                        val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
+                                        val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
+                                        val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
+                                        var res: retrofit2.Response<Void>? = null
+                                        try {
+                                            res = ApiClient.getApi(primaryIp, token).guncelleDurum(mapOf("customer_name" to adisyon.musteriAdi, "status" to yeniDurum))
+                                        } catch (_: Exception) { res = null }
+                                        if ((res == null || !res.isSuccessful) && fallbackIp.isNotBlank()) {
+                                            try { res = ApiClient.getApi(fallbackIp, token).guncelleDurum(mapOf("customer_name" to adisyon.musteriAdi, "status" to yeniDurum)) } catch (_: Exception) {}
+                                        }
+                                        if (res == null || !res.isSuccessful) {
+                                            hafiza.cevrimdisiEylemEkle(OfflineAction(type = "update_status", customerName = adisyon.musteriAdi, status = yeniDurum))
+                                        }
+                                    } catch (_: Exception) {
+                                        hafiza.cevrimdisiEylemEkle(OfflineAction(type = "update_status", customerName = adisyon.musteriAdi, status = yeniDurum))
+                                    }
+                                }
+                            },
+                            kalemDurumClick = { indices, nextItemStatus ->
+                                val index = aktifSiparisler.indexOfFirst { it.musteriAdi == adisyon.musteriAdi }
+                                if (index != -1) {
+                                    val curOrd = aktifSiparisler[index]
+                                    val updatedItems = curOrd.kalemler.mapIndexed { i, k ->
+                                        if (i in indices) k.copy(itemStatus = nextItemStatus) else k
+                                    }
+                                    val allServed = updatedItems.isNotEmpty() && updatedItems.all { (it.itemStatus ?: "").lowercase(Locale.ROOT) == "served" }
+                                    val isPaketLike = isTgoOrder(curOrd) || isPaketOrder(curOrd)
+                                    val nextOrdStatus = when {
+                                        allServed -> if (isPaketLike) "yola_cikti" else "served"
+                                        curOrd.durum.lowercase(Locale.ROOT) in listOf("served", "servis_edildi", "yola_cikti") -> "prepared"
+                                        else -> curOrd.durum
+                                    }
+                                    aktifSiparisler[index] = curOrd.copy(kalemler = updatedItems, durum = nextOrdStatus)
+                                    hafiza.aktifMasalariKaydet(aktifSiparisler)
+                                    val payload = mutableMapOf(
+                                        "customer_name" to adisyon.musteriAdi,
+                                        "status" to nextOrdStatus,
+                                        "item_indices" to indices.joinToString(","),
+                                        "item_status" to nextItemStatus
+                                    )
+                                    CoroutineScope(Dispatchers.IO).launch {
+                                        try {
+                                            val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
+                                            val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
+                                            val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
+                                            val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                            val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
+                                            var res: retrofit2.Response<Void>? = null
+                                            try {
+                                                res = ApiClient.getApi(primaryIp, token).guncelleDurum(payload)
+                                            } catch (_: Exception) { res = null }
+                                            if ((res == null || !res.isSuccessful) && fallbackIp.isNotBlank()) {
+                                                try { res = ApiClient.getApi(fallbackIp, token).guncelleDurum(payload) } catch (_: Exception) {}
+                                            }
+                                            if (res == null || !res.isSuccessful) {
+                                                hafiza.cevrimdisiEylemEkle(OfflineAction(type = "update_status", customerName = adisyon.musteriAdi, status = nextOrdStatus))
+                                            }
+                                        } catch (_: Exception) {
+                                            hafiza.cevrimdisiEylemEkle(OfflineAction(type = "update_status", customerName = adisyon.musteriAdi, status = nextOrdStatus))
+                                        }
+                                    }
+                                }
+                            },
                             tamamlandiClick = {
                                 aktifSiparisler.removeAll { it.musteriAdi == adisyon.musteriAdi }
                                 hafiza.aktifMasalariKaydet(aktifSiparisler)
@@ -3137,14 +3215,93 @@ fun SiparisBottomSheet(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private data class ParsedItemNote(val customer: String?, val cleanNote: String)
+private data class OrderStatusBadgeInfo(val key: String, val label: String, val bg: Color, val fg: Color)
+
+private fun parseItemCustomerTag(rawNotes: String?): ParsedItemNote {
+    var n = (rawNotes ?: "").replace("[YENİ]", "").trim()
+    val match = Regex("^\\[([^\\]]+)]\\s*(.*)$").find(n)
+    return if (match != null) {
+        ParsedItemNote(match.groupValues[1].trim(), match.groupValues[2].trim())
+    } else {
+        ParsedItemNote(null, n)
+    }
+}
+
+private fun isTgoOrder(adisyon: Adisyon): Boolean {
+    return adisyon.platform.equals("trendyol", ignoreCase = true) ||
+        adisyon.musteriAdi.contains("(TGO)", ignoreCase = true) ||
+        !adisyon.packageStatus.isNullOrBlank() ||
+        !adisyon.tgoStatus.isNullOrBlank()
+}
+
+private fun isPaketOrder(adisyon: Adisyon): Boolean {
+    val note = (adisyon.siparisNotu ?: "").lowercase(Locale("tr", "TR"))
+    return isTgoOrder(adisyon) || note.contains("paket")
+}
+
+private fun resolveOrderStatusBadge(adisyon: Adisyon): OrderStatusBadgeInfo {
+    val raw = (adisyon.packageStatus ?: adisyon.tgoStatus ?: adisyon.trendyolStatus ?: adisyon.durum).trim().lowercase(Locale("tr", "TR"))
+    return when {
+        raw.contains("cancel") || raw.contains("iptal") || raw.contains("reject") ->
+            OrderStatusBadgeInfo("cancelled", "İptal", Color(0x33EF4444), Color(0xFFF87171))
+        raw.contains("deliver") || raw.contains("teslim") || raw.contains("tamamlan") ->
+            OrderStatusBadgeInfo("delivered", "Teslim Edildi", Color(0x38009688), Color(0xFF4DB6AC))
+        raw.contains("ship") || raw.contains("yola") || raw.contains("on_the_way") || raw.contains("gönder") ->
+            OrderStatusBadgeInfo("yola_cikti", "Yola Çıktı", Color(0x382196F3), Color(0xFF64B5F6))
+        raw == "served" || raw.contains("servis") ->
+            OrderStatusBadgeInfo("served", "Servis Edildi", Color(0x3810B981), Color(0xFF34D399))
+        raw == "prepared" || raw.contains("hazırlandı") || raw == "hazir" || raw == "ready" || raw.contains("invoice") ->
+            OrderStatusBadgeInfo("prepared", "Hazırlandı", Color(0x384CAF50), Color(0xFF81C784))
+        raw.contains("prepar") || raw.contains("approv") || raw.contains("pick") || raw.contains("hazırlan") ->
+            OrderStatusBadgeInfo("preparing", "Hazırlanıyor", Color(0x38F59E0B), Color(0xFFFBBF24))
+        else ->
+            OrderStatusBadgeInfo("waiting", "Bekliyor", Color(0x289CA3AF), Color(0xFFD1D5DB))
+    }
+}
+
+private fun shouldAutoCollapseCard(adisyon: Adisyon): Boolean {
+    if (adisyon.kalemler.isNotEmpty() && adisyon.kalemler.all { (it.itemStatus ?: "").lowercase(Locale.ROOT) == "served" }) {
+        return true
+    }
+    val stKey = resolveOrderStatusBadge(adisyon).key
+    return if (isTgoOrder(adisyon)) {
+        stKey == "yola_cikti" || stKey == "delivered" || stKey == "cancelled"
+    } else {
+        stKey == "served" || stKey == "yola_cikti" || stKey == "delivered" || stKey == "cancelled"
+    }
+}
+
 @Composable
-fun AdisyonKarti(adisyon: Adisyon, tamamlandiClick: () -> Unit, kalemSilClick: (SiparisKalemi) -> Unit, ilaveClick: () -> Unit, notDuzenleClick: (SiparisKalemi) -> Unit, yazdirClick: () -> Unit, hazirlandiClick: () -> Unit, yolaCiktiClick: () -> Unit = {}, masaIsmiDuzenleClick: () -> Unit = {}, siparisNotuDuzenleClick: () -> Unit = {}) {
+fun AdisyonKarti(
+    adisyon: Adisyon,
+    tamamlandiClick: () -> Unit,
+    kalemSilClick: (SiparisKalemi) -> Unit,
+    ilaveClick: () -> Unit,
+    notDuzenleClick: (SiparisKalemi) -> Unit,
+    yazdirClick: () -> Unit,
+    hazirlandiClick: () -> Unit,
+    yolaCiktiClick: () -> Unit = {},
+    masaIsmiDuzenleClick: () -> Unit = {},
+    siparisNotuDuzenleClick: () -> Unit = {},
+    durumDegistirClick: (String) -> Unit = {},
+    kalemDurumClick: (List<Int>, String) -> Unit = { _, _ -> }
+) {
     val genisletilmisGruplar = remember { mutableStateMapOf<String, Boolean>() }
+    val indexedKalemler = adisyon.kalemler.mapIndexed { idx, k -> idx to k }
+    val parsedPairs = indexedKalemler.map { (idx, k) -> Triple(idx, k, parseItemCustomerTag(k.notlar)) }
+    val hasCustomerTags = parsedPairs.any { !it.third.customer.isNullOrBlank() }
     val grupluKalemler = adisyon.kalemler.groupBy { "${it.urunAd}_${it.detay}_${it.notlar}" }
-    val isHazir = adisyon.durum != "Bekliyor" && adisyon.durum != "waiting"
-    val kartRengi = if (!isHazir) Color(0xFF242424) else Color(0xFF1A4A28)
+    val statusBadge = resolveOrderStatusBadge(adisyon)
+    val isTgo = isTgoOrder(adisyon)
+    val isPaket = isPaketOrder(adisyon)
+    val autoCollapse = shouldAutoCollapseCard(adisyon)
+    var manualExpand by remember(adisyon.musteriAdi, autoCollapse) { mutableStateOf<Boolean?>(null) }
+    val isCollapsed = manualExpand ?: autoCollapse
+    val isHazir = statusBadge.key in listOf("prepared", "served", "yola_cikti", "delivered")
+    val kartRengi = if (!isHazir) Color(0xFF242424) else Color(0xFF1A3A26)
     val localCtx = androidx.compose.ui.platform.LocalContext.current
-    val cardScale by androidx.compose.animation.core.animateFloatAsState(targetValue = if (isHazir) 0.93f else 1f)
+    val cardScale by androidx.compose.animation.core.animateFloatAsState(targetValue = if (isCollapsed) 0.98f else 1f)
 
     val currentViewConfig = androidx.compose.ui.platform.LocalViewConfiguration.current
     val customViewConfig = remember(currentViewConfig) {
@@ -3153,12 +3310,64 @@ fun AdisyonKarti(adisyon: Adisyon, tamamlandiClick: () -> Unit, kalemSilClick: (
         }
     }
 
+    if (isCollapsed) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .scale(cardScale)
+                .clickable { manualExpand = false },
+            shape = RoundedCornerShape(14.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF172B1E))
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    if (!adisyon.renk.isNullOrBlank()) {
+                        val pColor = try { android.graphics.Color.parseColor(adisyon.renk) } catch (_: Exception) { android.graphics.Color.TRANSPARENT }
+                        if (pColor != android.graphics.Color.TRANSPARENT) {
+                            Box(modifier = Modifier.size(10.dp).background(Color(pColor), CircleShape))
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                    }
+                    Text(
+                        text = adisyon.musteriAdi,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(statusBadge.bg, RoundedCornerShape(999.dp))
+                            .border(1.dp, statusBadge.fg.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(statusBadge.label, color = statusBadge.fg, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${adisyon.toplamTutar} ₺", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = Color(0xFF4CAF50))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("▼", color = Color.LightGray, fontSize = 12.sp)
+                }
+            }
+        }
+        return
+    }
+
     CompositionLocalProvider(androidx.compose.ui.platform.LocalViewConfiguration provides customViewConfig) {
         Card(modifier = Modifier.fillMaxWidth().scale(cardScale).pointerInput(Unit) {
         detectTapGestures(
             onDoubleTap = {
                 val clipManager = localCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                val kalemlerMetin = grupluKalemler.map { (anahtar, liste) ->
+                val kalemlerMetin = grupluKalemler.map { (_, liste) ->
                     val ilk = liste.first()
                     val adet = liste.size
                     val porsiyonStr = if (ilk.detay == "Standart" || ilk.detay.isNullOrBlank()) "" else " - ${ilk.detay}"
@@ -3173,14 +3382,13 @@ fun AdisyonKarti(adisyon: Adisyon, tamamlandiClick: () -> Unit, kalemSilClick: (
             onLongPress = { hazirlandiClick() }
         )
     }, shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(defaultElevation = 8.dp), colors = CardDefaults.cardColors(containerColor = kartRengi)) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
                     if (adisyon.musteriAdi.startsWith("YS", ignoreCase = true) || adisyon.musteriAdi.startsWith("TY", ignoreCase = true)) {
-                        Box(modifier = Modifier.size(36.dp).background(Color.Transparent, shape = RoundedCornerShape(8.dp)).clickable {
+                        Box(modifier = Modifier.size(34.dp).background(Color.Transparent, shape = RoundedCornerShape(8.dp)).clickable {
                             val clipManager = localCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            val kalemlerMetin = grupluKalemler.map { (anahtar, liste) ->
+                            val kalemlerMetin = grupluKalemler.map { (_, liste) ->
                                 val ilk = liste.first()
                                 val adet = liste.size
                                 val porsiyonStr = if (ilk.detay == "Standart" || ilk.detay.isNullOrBlank()) "" else " - ${ilk.detay}"
@@ -3196,106 +3404,243 @@ fun AdisyonKarti(adisyon: Adisyon, tamamlandiClick: () -> Unit, kalemSilClick: (
                                 imageVector = androidx.compose.material.icons.Icons.Default.ContentCopy,
                                 contentDescription = "Kopyala",
                                 tint = Color(0xFFAAAAAA),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                     }
                     if (!adisyon.renk.isNullOrBlank()) {
-                        val pColor = try { android.graphics.Color.parseColor(adisyon.renk) } catch(e: Exception) { android.graphics.Color.TRANSPARENT }
+                        val pColor = try { android.graphics.Color.parseColor(adisyon.renk) } catch (_: Exception) { android.graphics.Color.TRANSPARENT }
                         if (pColor != android.graphics.Color.TRANSPARENT) {
-                            Box(modifier = Modifier.size(16.dp).background(Color(pColor), CircleShape))
+                            Box(modifier = Modifier.size(14.dp).background(Color(pColor), CircleShape))
                             Spacer(modifier = Modifier.width(8.dp))
                         }
                     }
-                    Text(text = "${adisyon.musteriAdi} ${if (adisyon.saat.isNotBlank()) "(${adisyon.saat})" else ""}${if (adisyon.durum == "prepared" || adisyon.durum == "hazir") " ✔️" else ""}", fontWeight = FontWeight.Black, fontSize = 24.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = masaIsmiDuzenleClick, modifier = Modifier.size(32.dp)) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp)) }
+                    Text(text = "${adisyon.musteriAdi} ${if (adisyon.saat.isNotBlank()) "(${adisyon.saat})" else ""}", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    IconButton(onClick = masaIsmiDuzenleClick, modifier = Modifier.size(28.dp)) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(16.dp)) }
                 }
-                Text(text = "${adisyon.toplamTutar} ₺", fontWeight = FontWeight.Black, fontSize = 24.sp, color = Color(0xFF4CAF50), modifier = Modifier.padding(start = 8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = "${adisyon.toplamTutar} ₺", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color(0xFF4CAF50), modifier = Modifier.padding(start = 6.dp))
+                    if (autoCollapse) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "▲",
+                            color = Color.LightGray,
+                            fontSize = 14.sp,
+                            modifier = Modifier.clickable { manualExpand = true }.padding(4.dp)
+                        )
+                    }
+                }
             }
-            
-            if (!adisyon.createdBy.isNullOrBlank() && adisyon.createdBy != "Kasa") {
-                val rozetRengi = try { Color(android.graphics.Color.parseColor(adisyon.renk ?: "#4CAF50")) } catch(e: Exception) { Color(0xFF4CAF50) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .padding(top = 4.dp)
-                        .background(rozetRengi, RoundedCornerShape(8.dp))
+                        .background(statusBadge.bg, RoundedCornerShape(999.dp))
+                        .border(1.dp, statusBadge.fg.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text("👤 ${adisyon.createdBy}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(statusBadge.label, color = statusBadge.fg, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                if (!adisyon.createdBy.isNullOrBlank() && adisyon.createdBy != "Kasa") {
+                    val rozetRengi = try { Color(android.graphics.Color.parseColor(adisyon.renk ?: "#4CAF50")) } catch (_: Exception) { Color(0xFF4CAF50) }
+                    Box(
+                        modifier = Modifier
+                            .background(rozetRengi, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("👤 ${adisyon.createdBy}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-            
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val finalKey = if (isPaket || isTgo) "yola_cikti" else "served"
+                val finalLabel = if (isPaket || isTgo) "Yola Çıktı" else "Servis Edildi"
+                val statusOpts = listOf(
+                    Triple("preparing", "Hazırlanıyor", Color(0xFFD97706)),
+                    Triple("prepared", "Hazırlandı", Color(0xFF16A34A)),
+                    Triple(finalKey, finalLabel, if (isPaket || isTgo) Color(0xFF0284C7) else Color(0xFF059669))
+                )
+                statusOpts.forEach { (key, label, activeColor) ->
+                    val isSelected = statusBadge.key == key
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSelected) activeColor else Color(0xFF303034))
+                            .border(1.dp, if (isSelected) activeColor else Color(0xFF45454A), RoundedCornerShape(8.dp))
+                            .clickable {
+                                val target = if (isSelected) "waiting" else key
+                                durumDegistirClick(target)
+                            }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (isSelected) Color.White else Color(0xFFD4D4D8), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
             if (!adisyon.siparisNotu.isNullOrBlank()) {
                 Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "${adisyon.siparisNotu}",
                         color = Color(0xFFFF5722),
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    IconButton(onClick = siparisNotuDuzenleClick, modifier = Modifier.size(32.dp)) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp)) }
+                    IconButton(onClick = siparisNotuDuzenleClick, modifier = Modifier.size(28.dp)) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(16.dp)) }
                 }
             } else {
-                IconButton(onClick = siparisNotuDuzenleClick, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) { androidx.compose.material3.Icon(Icons.Default.NoteAlt, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(20.dp)) }
+                IconButton(onClick = siparisNotuDuzenleClick, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 2.dp)) { androidx.compose.material3.Icon(Icons.Default.NoteAlt, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(18.dp)) }
             }
-            
-            Divider(modifier = Modifier.padding(vertical = 12.dp), color = Color(0xFF424242))
 
-            grupluKalemler.forEach { (grupAnahtari, kalemListesi) ->
-                val ilkKalem = kalemListesi.first(); val adet = kalemListesi.size; val isExpanded = genisletilmisGruplar[grupAnahtari] == true
+            Divider(modifier = Modifier.padding(vertical = 10.dp), color = Color(0xFF424242))
 
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).clickable { genisletilmisGruplar[grupAnahtari] = !isExpanded }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val detayText = if (ilkKalem.detay.equals("Standart", true) || ilkKalem.detay.isNullOrBlank()) "" else " (${ilkKalem.detay})"
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(text = "• ${adet}x ${ilkKalem.urunAd}$detayText", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            if (adet > 1) Text(text = if (isExpanded) "  ▲" else "  ▼", fontSize = 13.sp, color = Color.Gray)
-                        }
-                        if (ilkKalem.notlar.isNotEmpty()) Text(text = ilkKalem.notlar, fontSize = 13.sp, color = Color.LightGray, modifier = Modifier.padding(top = 4.dp))
+            val groupedByCustomer = if (hasCustomerTags) {
+                parsedPairs.groupBy { it.third.customer ?: "Genel" }
+            } else {
+                mapOf("" to parsedPairs)
+            }
+
+            groupedByCustomer.forEach { (custHeader, custItems) ->
+                val contentBlock: @Composable () -> Unit = {
+                    val innerGroups = custItems.groupBy { (_, k, p) ->
+                        "${k.urunAd}_${k.detay}_${p.cleanNote}_${(k.itemStatus ?: "pending").lowercase(Locale.ROOT)}"
                     }
-                    Text(text = "${ilkKalem.fiyat * adet} ₺", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF81C784))
-                }
+                    innerGroups.forEach { (innerKey, triples) ->
+                        val gKey = "$custHeader::$innerKey"
+                        val ilkPair = triples.first()
+                        val ilkKalem = ilkPair.second
+                        val ilkParsed = ilkPair.third
+                        val adet = triples.size
+                        val idxs = triples.map { it.first }
+                        val iSt = (ilkKalem.itemStatus ?: "pending").lowercase(Locale.ROOT)
+                        val isPrep = iSt == "prepared"
+                        val isServ = iSt == "served"
+                        val nextSt = when {
+                            isServ -> "pending"
+                            isPrep -> "served"
+                            else -> "prepared"
+                        }
+                        val pillLabel = when {
+                            isServ -> "✓✓ Servis"
+                            isPrep -> "✓ Hazır"
+                            else -> "○"
+                        }
+                        val pillFg = when {
+                            isServ -> Color(0xFF34D399)
+                            isPrep -> Color(0xFFFBBF24)
+                            else -> Color(0xFF9CA3AF)
+                        }
+                        val pillBg = when {
+                            isServ -> Color(0x2E10B981)
+                            isPrep -> Color(0x2EF59E0B)
+                            else -> Color(0x18FFFFFF)
+                        }
+                        val isExpanded = genisletilmisGruplar[gKey] == true
 
-                if (isExpanded || adet == 1) {
-                    Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF1E1E1E), RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp))) {
-                        kalemListesi.forEach { tekliKalem ->
-                            key(System.identityHashCode(tekliKalem)) {
-                            var isDeleted by remember { mutableStateOf(false) }
-                                val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = {
-                                    if (it == SwipeToDismissBoxValue.EndToStart) {
-                                        if (!isDeleted) {
-                                            isDeleted = true
-                                            kalemSilClick(tekliKalem)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clickable { genisletilmisGruplar[gKey] = !isExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val detayText = if (ilkKalem.detay.equals("Standart", true) || ilkKalem.detay.isNullOrBlank()) "" else " (${ilkKalem.detay})"
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "• ${adet}x ${ilkKalem.urunAd}$detayText",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isServ) Color.Gray else Color.White,
+                                        textDecoration = if (isServ) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                                    )
+                                    if (adet > 1) Text(text = if (isExpanded) "  ▲" else "  ▼", fontSize = 12.sp, color = Color.Gray)
+                                }
+                                if (ilkParsed.cleanNote.isNotEmpty()) {
+                                    Text(text = ilkParsed.cleanNote, fontSize = 12.sp, color = Color(0xFFFFAB91), modifier = Modifier.padding(top = 2.dp, start = 10.dp))
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pillBg)
+                                        .border(1.dp, pillFg.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .clickable { kalemDurumClick(idxs, nextSt) }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
+                                ) {
+                                    Text(pillLabel, color = pillFg, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                                Text(text = "${ilkKalem.fiyat * adet} ₺", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF81C784))
+                            }
+                        }
+
+                        if (isExpanded || adet == 1) {
+                            Column(modifier = Modifier.fillMaxWidth().background(Color(0xFF1E1E1E), RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
+                                triples.forEach { (origIdx, tekliKalem, _) ->
+                                    key(origIdx, tekliKalem.urunAd, tekliKalem.itemStatus ?: "") {
+                                        var isDeleted by remember { mutableStateOf(false) }
+                                        val dismissState = rememberSwipeToDismissBoxState(confirmValueChange = {
+                                            if (it == SwipeToDismissBoxValue.EndToStart) {
+                                                if (!isDeleted) {
+                                                    isDeleted = true
+                                                    kalemSilClick(tekliKalem)
+                                                }
+                                                true
+                                            } else false
+                                        })
+                                        SwipeToDismissBox(state = dismissState, enableDismissFromStartToEnd = false, backgroundContent = { val color by animateColorAsState(if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) Color.Red else Color.Transparent); Box(Modifier.fillMaxSize().background(color).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) { Text("Sil", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp) } }) {
+                                            Row(modifier = Modifier.fillMaxWidth().background(Color(0xFF1E1E1E)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text(text = "↳ 1x ${tekliKalem.urunAd}", fontSize = 12.sp, color = Color.LightGray)
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(text = "${tekliKalem.fiyat} ₺", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(end = 8.dp))
+                                                    Box(modifier = Modifier.size(30.dp).background(Color(0xFF333333), RoundedCornerShape(7.dp)).clickable { notDuzenleClick(tekliKalem) }, contentAlignment = Alignment.Center) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) }
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Box(modifier = Modifier.size(30.dp).background(Color(0xFF421515), RoundedCornerShape(7.dp)).clickable { kalemSilClick(tekliKalem) }, contentAlignment = Alignment.Center) { androidx.compose.material3.Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) }
+                                                }
+                                            }
                                         }
-                                        true
-                                    } else false
-                                })
-                            SwipeToDismissBox(state = dismissState, enableDismissFromStartToEnd = false, backgroundContent = { val color by animateColorAsState(if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) Color.Red else Color.Transparent); Box(Modifier.fillMaxSize().background(color).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) { Text("Sil", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) } }) {
-                                Row(modifier = Modifier.fillMaxWidth().background(Color(0xFF1E1E1E)).padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(text = "↳ 1x ${tekliKalem.urunAd}", fontSize = 13.sp, color = Color.LightGray)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(text = "${tekliKalem.fiyat} ₺", fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(end = 12.dp))
-                                        Box(modifier = Modifier.size(36.dp).background(Color(0xFF333333), RoundedCornerShape(8.dp)).clickable { notDuzenleClick(tekliKalem) }, contentAlignment = Alignment.Center) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp)) }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Box(modifier = Modifier.size(36.dp).background(Color(0xFF421515), RoundedCornerShape(8.dp)).clickable { kalemSilClick(tekliKalem) }, contentAlignment = Alignment.Center) { androidx.compose.material3.Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp)) }
                                     }
                                 }
                             }
-                            }
                         }
                     }
+                }
+                if (hasCustomerTags && custHeader.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .background(Color(0x14FFFFFF), RoundedCornerShape(12.dp))
+                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("👤 $custHeader", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 2.dp))
+                        contentBlock()
+                    }
+                } else {
+                    contentBlock()
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = ilaveClick, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF54E4E)), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF54E4E)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.Add, contentDescription = null) }
-            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(onClick = ilaveClick, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF54E4E)), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF54E4E)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.Add, contentDescription = null) }
+            Spacer(modifier = Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = yazdirClick, modifier = Modifier.weight(1f).height(64.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF424242)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.Print, contentDescription = null) }
-                Spacer(modifier = Modifier.width(12.dp))
-                Button(onClick = tamamlandiClick, modifier = Modifier.weight(1f).height(64.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.DoneAll, contentDescription = null) }
+                Button(onClick = yazdirClick, modifier = Modifier.weight(1f).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF424242)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.Print, contentDescription = null) }
+                Spacer(modifier = Modifier.width(10.dp))
+                Button(onClick = tamamlandiClick, modifier = Modifier.weight(1f).height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)), shape = RoundedCornerShape(12.dp)) { androidx.compose.material3.Icon(Icons.Default.DoneAll, contentDescription = null) }
             }
         }
     }

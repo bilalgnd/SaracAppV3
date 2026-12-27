@@ -733,17 +733,50 @@ function startLocalApi() {
   });
 
   expressApp.post('/update_status', (req, res) => {
-    const cname = req.body?.customer_name;
-    const status = req.body?.status;
-    const idx = activeOrders.findIndex(o => o.customer_name === cname);
+    const body = req.body || {};
+    const oid = String(body.order_id || body.id || body.webOrderId || '').trim();
+    const cname = body.customer_name || body.customerName;
+    const status = body.status;
+    const idx = activeOrders.findIndex((o: any) => o && (
+      (oid && (String(o.id || '') === oid || String(o.webOrderId || '') === oid)) ||
+      (cname && (o.customer_name === cname || o.customerName === cname))
+    ));
     if (idx > -1) {
-      activeOrders[idx].status = status;
+      const ord = activeOrders[idx];
+      const hasItemUpdate = body.item_index !== undefined || body.item_indices !== undefined;
+      if (hasItemUpdate && Array.isArray(ord.items)) {
+        const nextItemStatus = String(body.item_status || 'pending').trim();
+        const rawIdxs = body.item_indices !== undefined
+          ? String(body.item_indices).split(',').map((x: string) => Number(x.trim())).filter((n: number) => Number.isInteger(n) && n >= 0)
+          : [Number(body.item_index)].filter((n: number) => Number.isInteger(n) && n >= 0);
+        for (const i of rawIdxs) {
+          if (ord.items[i]) {
+            ord.items[i] = { ...ord.items[i], itemStatus: nextItemStatus };
+          }
+        }
+      }
+      if (Array.isArray(body.items)) {
+        ord.items = body.items;
+      }
+      if (status !== undefined && String(status).trim() !== '') {
+        ord.status = status;
+      } else if (hasItemUpdate && Array.isArray(ord.items) && ord.items.length > 0) {
+        const allServed = ord.items.every((it: any) => it && String(it.itemStatus || '').toLowerCase() === 'served');
+        if (allServed) {
+          const isTgoOrPaket = ord.platform === 'trendyol' || String(ord.customer_name || '').includes('(TGO)') || String(ord.order_note || '').toLowerCase().includes('paket');
+          ord.status = isTgoOrPaket ? 'yola_cikti' : 'served';
+        } else if (String(ord.status || '').toLowerCase() === 'served') {
+          ord.status = 'prepared';
+        }
+      }
+      ord.updatedAt = new Date().toISOString();
+      activeOrders[idx] = ord;
       saveJson(storePaths.orders, activeOrders);
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
       }
       broadcastToLocalClients(activeOrders);
-      axios.post(`${CLOUD_URL}/update_status`, req.body, { timeout: 4000 }).catch(() => {});
+      axios.post(`${CLOUD_URL}/update_status`, body, { timeout: 4000 }).catch(() => {});
     }
     res.json({ success: true });
   });
@@ -1640,13 +1673,41 @@ export async function addAndSyncOrder(newOrder: any) {
 
     if (existingIdx >= 0) {
       const existing = activeOrders[existingIdx];
+      const mapTgoStatus = (raw: string): string => {
+        const s = String(raw || '').trim().toLowerCase();
+        if (s === 'created') return 'waiting';
+        if (s === 'approved' || s === 'picking' || s === 'preparing') return 'preparing';
+        if (s === 'invoiced' || s === 'ready' || s === 'prepared') return 'prepared';
+        if (s === 'shipped' || s === 'on_the_way' || s === 'yola_cikti') return 'yola_cikti';
+        if (s === 'delivered') return 'delivered';
+        if (s === 'cancelled' || s === 'canceled') return 'İptal';
+        return raw || 'waiting';
+      };
+      const incRawSt = String(newOrder.packageStatus || newOrder.tgo_status || newOrder.trendyol_status || newOrder.status || '');
+      const exRawSt = String(existing.packageStatus || existing.tgo_status || existing.trendyol_status || existing.status || '');
+      const statusChanged = Boolean(incRawSt && incRawSt.toLowerCase() !== exRawSt.toLowerCase());
       const hasBetterDetails = newOrder.order_note && (!existing.order_note || existing.order_note.length < newOrder.order_note.length);
-      if (hasBetterDetails || (existing.customer_name && existing.customer_name.includes('#'))) {
+      if (statusChanged || hasBetterDetails || (existing.customer_name && existing.customer_name.includes('#'))) {
+        const existingItems = Array.isArray(existing.items) ? existing.items : [];
+        const incomingItems = Array.isArray(newOrder.items) ? newOrder.items : existingItems;
+        const mergedItems = incomingItems.map((it: any, i: number) => {
+          const prevIt = existingItems[i] && existingItems[i].name === it.name
+            ? existingItems[i]
+            : existingItems.find((e: any) => e && e.name === it.name && e.itemStatus);
+          return prevIt && prevIt.itemStatus ? { ...it, itemStatus: prevIt.itemStatus } : it;
+        });
+        const nextStatus = newOrder.platform === 'trendyol' ? mapTgoStatus(incRawSt) : (newOrder.status || existing.status);
         activeOrders[existingIdx] = {
           ...existing,
           ...newOrder,
+          items: mergedItems,
+          status: nextStatus,
+          packageStatus: newOrder.packageStatus || existing.packageStatus,
+          tgo_status: newOrder.tgo_status || existing.tgo_status,
+          trendyol_status: newOrder.trendyol_status || existing.trendyol_status,
           masa_no: existing.masa_no || newOrder.masa_no,
-          time: existing.time || newOrder.time
+          time: existing.time || newOrder.time,
+          updatedAt: new Date().toISOString()
         };
         saveJson(storePaths.orders, activeOrders);
         broadcastToLocalClients(activeOrders);
