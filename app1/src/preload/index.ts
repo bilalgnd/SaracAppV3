@@ -19,6 +19,7 @@ const api = {
   updateTrendyolStoreStatus: (status: 'OPEN' | 'CLOSED') => ipcRenderer.invoke('update-trendyol-store-status', status),
   restartTvTunnel: () => ipcRenderer.invoke('restart-tv-tunnel'),
   saveOrders: (orders: any[]) => ipcRenderer.send('save-orders', orders),
+  mergeOrders: (payload: { orderIds?: string[]; customerNames?: string[]; customName?: string; tableEmoji?: string }) => ipcRenderer.invoke('merge-orders', payload),
   saveSettings: (settings: any) => ipcRenderer.send('save-settings', settings),
   printReceipt: (data: any) => ipcRenderer.send('print-receipt', data),
   exitApp: () => ipcRenderer.send('exit-app'),

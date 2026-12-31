@@ -10,9 +10,22 @@ export interface OrderItem {
   itemStatus?: 'pending' | 'prepared' | 'served' | string
 }
 
+export interface GroupMember {
+  name: string
+  customerId?: string
+  webOrderId?: string
+  total?: number
+  discountTl?: number
+  createdAt?: string
+}
+
 export interface Order {
   id?: string
   webOrderId?: string
+  mergedWebOrderIds?: string[]
+  tableEmoji?: string
+  isManualMerge?: boolean
+  groupMembers?: GroupMember[]
   platform?: string
   customer_name: string
   time: string

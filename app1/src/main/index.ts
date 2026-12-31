@@ -116,11 +116,412 @@ export function sendLogToServer(type: 'success' | 'error' | 'warning' | 'info', 
   } catch (e) {}
 }
 
+function getOrderWebIdsLocal(o: any): string[] {
+  if (!o || typeof o !== 'object') return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (v: any) => {
+    const s = String(v || '').trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  add(o.webOrderId);
+  if (Array.isArray(o.mergedWebOrderIds)) {
+    for (const id of o.mergedWebOrderIds) add(id);
+  }
+  return out;
+}
+
+function parseCustTagLocal(rawNotes?: string) {
+  let n = String(rawNotes || '');
+  const isNew = n.includes('[YENİ]');
+  n = n.replace(/\[YENİ\]/g, '').trim();
+  const m = /^\[([^\]]+)\]\s*(.*)$/.exec(n);
+  if (m) {
+    return { customer: m[1].trim(), cleanNote: m[2].trim(), isNew };
+  }
+  return { customer: null as string | null, cleanNote: n, isNew };
+}
+
+function extractCleanCustomerNameLocal(order: any): string {
+  let name = String(order?.customer_name || order?.customerName || 'Müşteri').trim();
+  name = name.replace(/\s*\(WEB\)(\s*\(\d+\))?\s*$/i, '').trim();
+  name = name.replace(/\s*\(\d+\s*kişi\)\s*$/i, '').trim();
+  const em = String(order?.tableEmoji || '').trim();
+  if (em && name.startsWith(em)) {
+    name = name.slice(em.length).trim();
+  }
+  if (name.startsWith('👥')) {
+    name = name.replace(/^👥\s*/, '').trim();
+  }
+  return name || 'Müşteri';
+}
+
+function getMergeStatusRankLocal(st?: string): number {
+  const s = String(st || 'waiting').trim().toLowerCase();
+  if (s.includes('served') || s.includes('servis') || s.includes('yola') || s.includes('ship') || s.includes('deliver')) return 3;
+  if (s === 'prepared' || s === 'ready' || s === 'hazir' || s.includes('hazırlandı') || s.includes('invoice')) return 2;
+  if (s.includes('prepar') || s.includes('approv') || s.includes('pick') || s.includes('hazırlan')) return 1;
+  return 0;
+}
+
+function parseTimeMinutesLocal(t?: string): number {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '').trim());
+  if (!m) return Infinity;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function mergeSelectedOrdersInList(
+  list: any[],
+  payload: { orderIds?: string[]; customerNames?: string[]; customName?: string; tableEmoji?: string }
+): { success: boolean; mergedOrder?: any; orders: any[]; error?: string } {
+  const reqIds = Array.isArray(payload?.orderIds) ? payload.orderIds.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  const reqNames = Array.isArray(payload?.customerNames) ? payload.customerNames.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  const customName = typeof payload?.customName === 'string' ? payload.customName.trim() : '';
+  const tableEmoji = typeof payload?.tableEmoji === 'string' ? payload.tableEmoji.trim() : '';
+
+  const matchedIndices: number[] = [];
+  const seenIdx = new Set<number>();
+  const tryMatchIdx = (idx: number) => {
+    if (idx >= 0 && !seenIdx.has(idx)) {
+      seenIdx.add(idx);
+      matchedIndices.push(idx);
+    }
+  };
+
+  for (const id of reqIds) {
+    const idx = list.findIndex((o) => o && (
+      String(o.id || '').trim() === id ||
+      String(o.webOrderId || '').trim() === id ||
+      String(o.orderNumber || '').trim() === id ||
+      getOrderWebIdsLocal(o).includes(id)
+    ));
+    tryMatchIdx(idx);
+  }
+  for (const name of reqNames) {
+    const idx = list.findIndex((o) => o && (
+      String(o.customer_name || '').trim() === name ||
+      String(o.customerName || '').trim() === name
+    ));
+    tryMatchIdx(idx);
+  }
+
+  if (matchedIndices.length < 2) {
+    return { success: false, error: 'Birleştirmek için en az 2 açık sipariş seçmelisiniz.', orders: list };
+  }
+
+  const nowIso = new Date().toISOString();
+  const ordersToMerge = matchedIndices.map((idx) => list[idx]);
+  const removeSet = new Set(matchedIndices);
+  const firstIdx = Math.min(...matchedIndices);
+  const remaining = list.filter((_o, i) => !removeSet.has(i));
+  const primary = ordersToMerge[0];
+
+  const usedNames = new Set<string>();
+  const allocUniqueName = (baseName: string) => {
+    const base = String(baseName || 'Müşteri').trim() || 'Müşteri';
+    const norm = base.toLocaleLowerCase('tr-TR');
+    if (!usedNames.has(norm)) {
+      usedNames.add(norm);
+      return base;
+    }
+    let idx = 2;
+    while (usedNames.has(`${base} ${idx}`.toLocaleLowerCase('tr-TR'))) idx++;
+    const picked = `${base} ${idx}`;
+    usedNames.add(picked.toLocaleLowerCase('tr-TR'));
+    return picked;
+  };
+
+  const mergedItems: any[] = [];
+  const mergedMembers: any[] = [];
+  const mergedWebIds: string[] = [];
+  const seenWebIds = new Set<string>();
+  const addWebId = (v: any) => {
+    const s = String(v || '').trim();
+    if (s && !seenWebIds.has(s)) {
+      seenWebIds.add(s);
+      mergedWebIds.push(s);
+    }
+  };
+
+  let resolvedEmoji = tableEmoji || '';
+  let totalAmount = 0;
+  const commonNoteTokens: string[] = [];
+  const commonNoteSeen = new Set<string>();
+  const custNoteTokens: string[] = [];
+  const custNoteSeen = new Set<string>();
+  const deliveryPaymentRe = /^(dükkanda|dukkanda|gel al|paket servis|masa|restoranda|kasada ödeme|kasada nakit|kasada kart|nakit.*|kapıda.*|kredi kartı|kart)$/i;
+
+  let lowestStatusOrder = primary;
+  let lowestStatusRank = getMergeStatusRankLocal(primary.status);
+  let earliestTime = String(primary.time || '').trim();
+  let earliestTimeMin = parseTimeMinutesLocal(earliestTime);
+
+  for (const src of ordersToMerge) {
+    for (const wid of getOrderWebIdsLocal(src)) addWebId(wid);
+    if (!resolvedEmoji && src.tableEmoji) resolvedEmoji = String(src.tableEmoji).trim();
+
+    const sRank = getMergeStatusRankLocal(src.status);
+    if (sRank < lowestStatusRank) {
+      lowestStatusRank = sRank;
+      lowestStatusOrder = src;
+    }
+    const tStr = String(src.time || '').trim();
+    const tMin = parseTimeMinutesLocal(tStr);
+    if (tStr && tMin < earliestTimeMin) {
+      earliestTime = tStr;
+      earliestTimeMin = tMin;
+    }
+
+    const srcItems = Array.isArray(src.items) ? src.items : [];
+    const parsedItems = srcItems.map((it: any) => ({ it, parsed: parseCustTagLocal(it?.notes) }));
+    const hasExistingTags = parsedItems.some((x: any) => Boolean(x.parsed.customer));
+    let singleCleanName = '';
+
+    if (hasExistingTags) {
+      const renameMap = new Map<string, string>();
+      const mapName = (orig: string) => {
+        const key = String(orig || 'Genel').trim() || 'Genel';
+        if (!renameMap.has(key)) renameMap.set(key, allocUniqueName(key));
+        return renameMap.get(key)!;
+      };
+
+      const rawSums = new Map<string, number>();
+      for (const { it, parsed } of parsedItems) {
+        const origCust = parsed.customer || 'Genel';
+        const finalCust = mapName(origCust);
+        const qty = Math.max(1, Number(it?.quantity ?? it?.qty) || 1);
+        const price = Math.max(0, Number(it?.price) || 0);
+        rawSums.set(finalCust, (rawSums.get(finalCust) || 0) + price * qty);
+        let newNote = parsed.cleanNote ? `[${finalCust}] ${parsed.cleanNote}` : `[${finalCust}]`;
+        if (parsed.isNew) newNote += ' [YENİ]';
+        mergedItems.push({ ...it, notes: newNote });
+      }
+
+      if (Array.isArray(src.groupMembers) && src.groupMembers.length > 0) {
+        const addedNames = new Set<string>();
+        for (const m of src.groupMembers) {
+          const finalCust = mapName(m?.name || 'Müşteri');
+          addedNames.add(finalCust);
+          const rawSum = rawSums.get(finalCust) || 0;
+          const mTotal = m?.total !== undefined ? Number(m.total) || 0 : rawSum;
+          const discountTl = m?.discountTl !== undefined ? Number(m.discountTl) || 0 : (rawSum > mTotal ? rawSum - mTotal : 0);
+          mergedMembers.push({
+            name: finalCust,
+            customerId: m?.customerId || '',
+            webOrderId: m?.webOrderId || src.webOrderId || '',
+            total: mTotal,
+            discountTl,
+            createdAt: m?.createdAt || src.createdAt || src.updatedAt || nowIso
+          });
+        }
+        for (const [custName, rSum] of rawSums.entries()) {
+          if (!addedNames.has(custName)) {
+            mergedMembers.push({
+              name: custName,
+              customerId: '',
+              webOrderId: src.webOrderId || '',
+              total: rSum,
+              discountTl: 0,
+              createdAt: src.createdAt || src.updatedAt || nowIso
+            });
+          }
+        }
+      } else {
+        for (const [custName, rSum] of rawSums.entries()) {
+          mergedMembers.push({
+            name: custName,
+            customerId: '',
+            webOrderId: src.webOrderId || '',
+            total: rSum,
+            discountTl: 0,
+            createdAt: src.createdAt || src.updatedAt || nowIso
+          });
+        }
+      }
+    } else {
+      singleCleanName = allocUniqueName(extractCleanCustomerNameLocal(src));
+      let itemsSum = 0;
+      for (const { it, parsed } of parsedItems) {
+        const qty = Math.max(1, Number(it?.quantity ?? it?.qty) || 1);
+        const price = Math.max(0, Number(it?.price) || 0);
+        itemsSum += price * qty;
+        let newNote = parsed.cleanNote ? `[${singleCleanName}] ${parsed.cleanNote}` : `[${singleCleanName}]`;
+        if (parsed.isNew) newNote += ' [YENİ]';
+        mergedItems.push({ ...it, notes: newNote });
+      }
+      const srcTotal = Number(src.total_amount ?? src.totalAmount ?? itemsSum) || 0;
+      const inferredDiscount = itemsSum > srcTotal ? itemsSum - srcTotal : 0;
+      mergedMembers.push({
+        name: singleCleanName,
+        customerId: src.customerId || '',
+        webOrderId: src.webOrderId || '',
+        total: srcTotal,
+        discountTl: inferredDiscount,
+        createdAt: src.createdAt || src.updatedAt || nowIso
+      });
+    }
+
+    totalAmount += Number(src.total_amount ?? src.totalAmount ?? 0) || 0;
+
+    const noteStr = String(src.order_note || src.note || '').trim();
+    if (noteStr) {
+      for (const rawPart of noteStr.split('|')) {
+        const part = rawPart.trim();
+        if (!part) continue;
+        if (deliveryPaymentRe.test(part)) {
+          const norm = part.toLocaleLowerCase('tr-TR');
+          if (!commonNoteSeen.has(norm)) {
+            commonNoteSeen.add(norm);
+            commonNoteTokens.push(part);
+          }
+        } else {
+          const formatted = (!hasExistingTags && singleCleanName && !part.startsWith('['))
+            ? `[${singleCleanName}] ${part}`
+            : part;
+          const norm = formatted.toLocaleLowerCase('tr-TR');
+          if (!custNoteSeen.has(norm)) {
+            custNoteSeen.add(norm);
+            custNoteTokens.push(formatted);
+          }
+        }
+      }
+    }
+  }
+
+  let displayName = '';
+  if (customName) {
+    displayName = /\(WEB\)/i.test(customName) ? customName : `${customName} (WEB)`;
+  } else {
+    const prefix = resolvedEmoji || '👥';
+    const memberNames = mergedMembers.map((m) => m.name);
+    const shown = memberNames.slice(0, 3).join(', ');
+    const extra = memberNames.length > 3 ? ` +${memberNames.length - 3}` : '';
+    displayName = `${prefix} ${shown}${extra} (${memberNames.length} kişi) (WEB)`;
+  }
+
+  const remainingNames = new Set(remaining.map((o) => String(o?.customer_name || o?.customerName || '').trim()));
+  if (remainingNames.has(displayName)) {
+    let c = 2;
+    while (remainingNames.has(`${displayName} (${c})`)) c++;
+    displayName = `${displayName} (${c})`;
+  }
+
+  const mergedOrder: any = {
+    ...primary,
+    id: primary.id || primary.webOrderId || `MERGE-${Date.now()}`,
+    webOrderId: mergedWebIds[0] || primary.webOrderId,
+    mergedWebOrderIds: mergedWebIds,
+    platform: 'web',
+    color: primary.color || '#2196F3',
+    customer_name: displayName,
+    customerName: displayName,
+    groupMembers: mergedMembers,
+    isManualMerge: true,
+    items: mergedItems,
+    total_amount: totalAmount,
+    status: lowestStatusOrder.status || 'waiting',
+    time: earliestTime || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
+    order_note: [...commonNoteTokens, ...custNoteTokens].join(' | '),
+    createdBy: primary.createdBy || 'Web',
+    updatedAt: nowIso
+  };
+  if (resolvedEmoji) mergedOrder.tableEmoji = resolvedEmoji;
+
+  const nextActive: any[] = [];
+  for (let i = 0; i < list.length; i++) {
+    if (i === firstIdx) {
+      nextActive.push(mergedOrder);
+    } else if (!removeSet.has(i)) {
+      nextActive.push(list[i]);
+    }
+  }
+
+  return { success: true, mergedOrder, orders: nextActive };
+}
+
+function isTgoOrder(o: any): boolean {
+  if (!o) return false;
+  return (
+    o.platform === 'trendyol' ||
+    String(o.customer_name || o.customerName || '').includes('(TGO)') ||
+    Boolean(o.packageStatus || o.tgo_status || o.trendyol_status)
+  );
+}
+
+function isTgoDeliveredStatus(raw: any): boolean {
+  const s = String(raw || '').trim().toLowerCase();
+  return s.includes('deliver') || s.includes('teslim') || s.includes('tamamlan') || s === 'unsupplied';
+}
+
+function isTgoDeliveredOrder(o: any): boolean {
+  if (!isTgoOrder(o)) return false;
+  const raw = o.packageStatus || o.tgo_status || o.trendyol_status || o.status || '';
+  return isTgoDeliveredStatus(raw);
+}
+
+async function archiveAndRemoveTgoOrders(indices: number[], statusLabel = 'Delivered'): Promise<number> {
+  const uniq = Array.from(new Set(indices)).filter((i) => i >= 0 && i < activeOrders.length).sort((a, b) => b - a);
+  if (uniq.length === 0) return 0;
+  const pastOrders = await loadJson<any[]>(storePaths.past_orders, []);
+  const existingKeys = new Set(
+    pastOrders.map((p: any) => String(p?.packageId || p?.orderNumber || p?.id || '')).filter(Boolean)
+  );
+  const nowIso = new Date().toISOString();
+  const removedList: any[] = [];
+  for (const idx of uniq) {
+    const [removed] = activeOrders.splice(idx, 1);
+    if (!removed) continue;
+    removedList.push(removed);
+    const oid = String(removed.orderNumber || removed.id || '');
+    const pid = String(removed.packageId || '');
+    blockTrendyolOrder(oid, pid);
+    const dedupKey = pid || oid;
+    if (!dedupKey || !existingKeys.has(dedupKey)) {
+      if (dedupKey) existingKeys.add(dedupKey);
+      pastOrders.unshift({
+        ...removed,
+        status: 'Teslim Edildi',
+        packageStatus: statusLabel,
+        tgo_status: statusLabel,
+        trendyol_status: statusLabel,
+        completedAt: nowIso
+      });
+    }
+  }
+  if (pastOrders.length > 500) pastOrders.length = 500;
+  saveJson(storePaths.orders, activeOrders);
+  saveJson(storePaths.past_orders, pastOrders);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+  }
+  broadcastToLocalClients(activeOrders);
+  if (CLOUD_URL) {
+    const syncHeaders: any = {};
+    if (systemSettings.API_TOKEN) syncHeaders['Authorization'] = `Bearer ${systemSettings.API_TOKEN}`;
+    axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { headers: syncHeaders, timeout: 5000 }).catch(() => {});
+  }
+  return removedList.length;
+}
+
+async function pruneDeliveredTgoFromActive(): Promise<boolean> {
+  const idxs: number[] = [];
+  activeOrders.forEach((o, i) => {
+    if (isTgoDeliveredOrder(o)) idxs.push(i);
+  });
+  if (idxs.length === 0) return false;
+  await archiveAndRemoveTgoOrders(idxs, 'Delivered');
+  return true;
+}
+
 export async function fetchCloudOrders() {
   try {
     const res = await axios.get(`${CLOUD_URL}/api/orders?shop=sarac`, { timeout: 4000 });
     if (Array.isArray(res.data)) {
       activeOrders = res.data.filter((o: any) => o && (o.customer_name || o.customerName));
+      await pruneDeliveredTgoFromActive();
       saveJson(storePaths.orders, activeOrders);
 
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -480,7 +881,8 @@ function connectWebSocket() {
                 normalizedItems,
                 totalAmt,
                 noteStr,
-                waiterStr
+                waiterStr,
+                ord.groupMembers
               );
               if (result.ok) {
                 sendLogToServer('success', `Uzaktan fiş yazdırıldı: ${custName} (${totalAmt} TL) [${result.printerName}]`);
@@ -799,6 +1201,30 @@ function startLocalApi() {
     res.json({ success: true });
   });
 
+  expressApp.post('/api/merge_orders', (req, res) => {
+    const result = mergeSelectedOrdersInList(activeOrders, req.body || {});
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    activeOrders = result.orders;
+    saveJson(storePaths.orders, activeOrders);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+    }
+    broadcastToLocalClients(activeOrders);
+    axios.post(`${CLOUD_URL}/api/merge_orders`, req.body || {}, { timeout: 4000 }).then((cloudRes) => {
+      if (cloudRes.data && Array.isArray(cloudRes.data.orders)) {
+        activeOrders = cloudRes.data.orders.filter((o: any) => o && (o.customer_name || o.customerName));
+        saveJson(storePaths.orders, activeOrders);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+        }
+        broadcastToLocalClients(activeOrders);
+      }
+    }).catch(() => {});
+    return res.json(result);
+  });
+
   expressApp.post('/yazdir', async (req, res) => {
     try {
       const cname = String(req.body?.customer_name || req.body?.customerName || '').trim();
@@ -829,7 +1255,8 @@ function startLocalApi() {
         normalizedItems,
         totalAmt,
         noteStr,
-        waiterStr
+        waiterStr,
+        order.groupMembers
       );
       if (result.ok) {
         sendLogToServer('success', `Yerel ağdan fiş yazdırıldı: ${custName} (${totalAmt} TL) [${result.printerName}]`);
@@ -1202,23 +1629,31 @@ app.whenReady().then(() => {
       else if (statusType === 'delivered' || statusType === 'manual-delivered') mappedStatus = 'Delivered';
 
       // Update local activeOrders
-      let localUpdated = false;
-      for (const o of activeOrders) {
+      const matchedIdxs: number[] = [];
+      for (let i = 0; i < activeOrders.length; i++) {
+        const o = activeOrders[i];
         if (String(o.packageId || o.id || o.orderNumber || o.order_id) === pId || (o.customer_name && o.customer_name.includes(pId))) {
           o.packageStatus = mappedStatus;
           o.tgo_status = mappedStatus;
+          o.trendyol_status = mappedStatus;
           o.status = mappedStatus;
-          localUpdated = true;
+          matchedIdxs.push(i);
         }
       }
-      if (localUpdated) {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
-        }
-        if (CLOUD_URL) {
-          const syncHeaders: any = {};
-          if (systemSettings.API_TOKEN) syncHeaders['Authorization'] = `Bearer ${systemSettings.API_TOKEN}`;
-          axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { headers: syncHeaders, timeout: 5000 }).catch(() => {});
+      if (matchedIdxs.length > 0) {
+        if (mappedStatus === 'Delivered') {
+          await archiveAndRemoveTgoOrders(matchedIdxs, 'Delivered');
+        } else {
+          saveJson(storePaths.orders, activeOrders);
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+          }
+          broadcastToLocalClients(activeOrders);
+          if (CLOUD_URL) {
+            const syncHeaders: any = {};
+            if (systemSettings.API_TOKEN) syncHeaders['Authorization'] = `Bearer ${systemSettings.API_TOKEN}`;
+            axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { headers: syncHeaders, timeout: 5000 }).catch(() => {});
+          }
         }
       }
 
@@ -1480,6 +1915,38 @@ app.whenReady().then(() => {
     }
   })
 
+  ipcMain.handle('merge-orders', async (_, payload: { orderIds?: string[]; customerNames?: string[]; customName?: string; tableEmoji?: string }) => {
+    try {
+      const res = await axios.post(`${CLOUD_URL}/api/merge_orders`, payload || {}, { timeout: 4000 });
+      if (res.data && res.data.success && Array.isArray(res.data.orders)) {
+        activeOrders = res.data.orders.filter((o: any) => o && (o.customer_name || o.customerName));
+        saveJson(storePaths.orders, activeOrders);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+        }
+        broadcastToLocalClients(activeOrders);
+        return { success: true, mergedOrder: res.data.mergedOrder, orders: activeOrders };
+      }
+      if (res.data && res.data.error) {
+        return { success: false, error: res.data.error };
+      }
+    } catch (err: any) {
+      if (err?.response?.status === 400 && err?.response?.data?.error) {
+        return { success: false, error: err.response.data.error };
+      }
+      console.warn('[App1] merge-orders cloud unreachable, falling back to local merge:', err?.message || err);
+    }
+    const localRes = mergeSelectedOrdersInList(activeOrders, payload || {});
+    if (!localRes.success) return localRes;
+    activeOrders = localRes.orders;
+    saveJson(storePaths.orders, activeOrders);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('server-event', { action: 'orders_update', data: activeOrders });
+    }
+    broadcastToLocalClients(activeOrders);
+    return { ...localRes, offline: true };
+  })
+
 
 
   ipcMain.on('print-receipt', async (_, data) => {
@@ -1496,7 +1963,8 @@ app.whenReady().then(() => {
       normalizedItems,
       total,
       data.order_note || data.orderNote || "",
-      data.createdBy || data.garson || ""
+      data.createdBy || data.garson || "",
+      data.groupMembers
     )
     if (result.ok) {
       sendLogToServer('success', `Adisyon yazdırıldı: ${custName} (${total} TL) [${result.printerName}]`)
@@ -1685,6 +2153,10 @@ export async function addAndSyncOrder(newOrder: any) {
       };
       const incRawSt = String(newOrder.packageStatus || newOrder.tgo_status || newOrder.trendyol_status || newOrder.status || '');
       const exRawSt = String(existing.packageStatus || existing.tgo_status || existing.trendyol_status || existing.status || '');
+      if (newOrder.platform === 'trendyol' && isTgoDeliveredStatus(incRawSt)) {
+        await archiveAndRemoveTgoOrders([existingIdx], newOrder.packageStatus || 'Delivered');
+        return true;
+      }
       const statusChanged = Boolean(incRawSt && incRawSt.toLowerCase() !== exRawSt.toLowerCase());
       const hasBetterDetails = newOrder.order_note && (!existing.order_note || existing.order_note.length < newOrder.order_note.length);
       if (statusChanged || hasBetterDetails || (existing.customer_name && existing.customer_name.includes('#'))) {

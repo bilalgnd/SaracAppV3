@@ -663,11 +663,25 @@
             margin-bottom: 8px;
         }
         .tv-cust-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
             font-size: 12px;
             font-weight: 900;
             color: #fbbf24;
             margin-bottom: 5px;
             letter-spacing: 0.3px;
+        }
+        .tv-cust-sub {
+            background: rgba(76, 175, 80, 0.22);
+            color: #86efac;
+            border: 1px solid rgba(76, 175, 80, 0.45);
+            border-radius: 6px;
+            padding: 1px 7px;
+            font-size: 12px;
+            font-weight: 900;
+            white-space: nowrap;
         }
         .tv-item-st {
             display: inline-block;
@@ -1109,7 +1123,16 @@ function formatOrderNote(note) {
                 .replace(/'/g, '&#039;');
         }
 
+        function isDeliveredTgoOrder(order) {
+            if (!order) return false;
+            const isTgo = order.platform === 'trendyol' || String(order.customer_name || '').includes('(TGO)') || Boolean(order.packageStatus || order.tgo_status || order.trendyol_status);
+            if (!isTgo) return false;
+            const st = String(order.packageStatus || order.tgo_status || order.trendyol_status || order.status || '').toLowerCase();
+            return st.includes('deliver') || st.includes('teslim') || st.includes('tamamlan') || st === 'unsupplied';
+        }
+
         function renderOrders(orders) {
+            orders = (orders || []).filter(o => !isDeliveredTgoOrder(o));
             const jsonString = JSON.stringify(orders || []);
             if (window.lastRenderedOrdersJson === jsonString && window.lastRenderedScale === currentTvCardScale) {
                 return;
@@ -1219,8 +1242,14 @@ function formatOrderNote(note) {
                             if (!byCust.has(ck)) byCust.set(ck, []);
                             byCust.get(ck).push(g);
                         });
+                        const groupMembers = Array.isArray(order.groupMembers) ? order.groupMembers : [];
                         byCust.forEach((rows, ck) => {
-                            itemsHtml += `<div class="tv-cust-group"><div class="tv-cust-head">👤 ${escapeHtml(ck)}</div>${rows.map(renderTvRow).join('')}</div>`;
+                            const rawSum = rows.reduce((s, g) => s + (Number(g.item.price) || 0) * g.count, 0);
+                            const ckNorm = String(ck || '').trim().toLocaleLowerCase('tr-TR');
+                            const matchedMember = groupMembers.find(m => m && String(m.name || '').trim().toLocaleLowerCase('tr-TR') === ckNorm);
+                            const disc = Number(matchedMember && matchedMember.discountTl) || 0;
+                            const custTotal = Math.max(0, rawSum - disc);
+                            itemsHtml += `<div class="tv-cust-group"><div class="tv-cust-head"><span>👤 ${escapeHtml(ck)}</span><span class="tv-cust-sub">${custTotal}₺</span></div>${rows.map(renderTvRow).join('')}</div>`;
                         });
                     }
                 }

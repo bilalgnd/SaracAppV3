@@ -15,6 +15,7 @@ interface Api {
     getTrendyolStoreStatus: () => Promise<{ success: boolean; status?: string; storeId?: string | number; storeName?: string; message?: string }>
     updateTrendyolStoreStatus: (status: 'OPEN' | 'CLOSED') => Promise<{ success: boolean; message: string; status?: 'OPEN' | 'CLOSED' }>
     saveOrders: (orders: any[]) => void
+    mergeOrders: (payload: { orderIds?: string[]; customerNames?: string[]; customName?: string; tableEmoji?: string }) => Promise<{ success: boolean; mergedOrder?: any; orders?: any[]; error?: string; offline?: boolean }>
     saveSettings: (settings: any) => void
     printReceipt: (data: any) => void
     exitApp: () => void

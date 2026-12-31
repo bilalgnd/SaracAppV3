@@ -475,11 +475,70 @@ body {
 }
 
 .tc-cust-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
   font-weight: 800;
   color: #fbbf24;
   margin-bottom: 4px;
   text-align: left;
+}
+
+.tc-cust-subtotal {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.tc-merge-icon-btn {
+  background: rgba(59, 130, 246, 0.18);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  color: #93c5fd;
+  border-radius: 8px;
+  padding: 2px 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.tc-merge-icon-btn:hover {
+  background: rgba(59, 130, 246, 0.32);
+  color: #dbeafe;
+  transform: scale(1.04);
+}
+
+.cart-cust-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+}
+
+.cart-cust-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.cart-cust-row span:last-child {
+  color: #86efac;
+  font-weight: 800;
 }
 
 .tc-item-row {

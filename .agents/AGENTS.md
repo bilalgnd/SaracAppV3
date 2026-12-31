@@ -4,6 +4,8 @@
 - **webpage**: bilalgnd.shop/
 - **web ui for app1**: bilalgnd.shop/pos
 - **tv orders screen ui**: bilalgnd.shop/tv-sarac
+- **tv app**: Android TV sipariş ekranı uygulaması (`app2/tv`)
+- **bundle**: `app1` + `app2` + `tv app` üçlüsü (derleme/güncelleme paketleri)
 
 # Kurallar
 - Kullanıcı (sen) istemeden kesinlikle derleme YAPILMAYACAK.

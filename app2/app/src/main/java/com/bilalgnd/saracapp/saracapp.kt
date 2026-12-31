@@ -113,7 +113,28 @@ data class SiparisKalemi(
     @SerializedName("portion") val detay: String,
     @SerializedName("price") val fiyat: Int,
     @SerializedName("notes") val notlar: String,
-    @SerializedName("itemStatus") val itemStatus: String? = null
+    @SerializedName("itemStatus") val itemStatus: String? = null,
+    @SerializedName("quantity") val quantity: Int? = null
+)
+
+data class GroupMember(
+    @SerializedName("name") val name: String,
+    @SerializedName("customerId") val customerId: String? = null,
+    @SerializedName("webOrderId") val webOrderId: String? = null,
+    @SerializedName("total") val total: Int? = null,
+    @SerializedName("discountTl") val discountTl: Int? = null
+)
+
+data class MergeOrdersRequest(
+    @SerializedName("orderIds") val orderIds: List<String>,
+    @SerializedName("customerNames") val customerNames: List<String>,
+    @SerializedName("customName") val customName: String? = null
+)
+
+data class MergeOrdersResponse(
+    @SerializedName("success") val success: Boolean = false,
+    @SerializedName("orders") val orders: List<Adisyon>? = null,
+    @SerializedName("error") val error: String? = null
 )
 
 data class Adisyon(
@@ -129,7 +150,12 @@ data class Adisyon(
     @SerializedName("platform") val platform: String? = null,
     @SerializedName("packageStatus") val packageStatus: String? = null,
     @SerializedName("tgo_status") val tgoStatus: String? = null,
-    @SerializedName("trendyol_status") val trendyolStatus: String? = null
+    @SerializedName("trendyol_status") val trendyolStatus: String? = null,
+    @SerializedName("id") val id: String? = null,
+    @SerializedName("webOrderId") val webOrderId: String? = null,
+    @SerializedName("mergedWebOrderIds") val mergedWebOrderIds: List<String>? = null,
+    @SerializedName("tableEmoji") val tableEmoji: String? = null,
+    @SerializedName("groupMembers") val groupMembers: List<GroupMember>? = null
 )
 
 data class PairResponse(
@@ -255,6 +281,9 @@ interface KasaApi {
 
     @POST("update_table_name")
     suspend fun guncelleMasaIsmi(@Body request: Map<String, String>): retrofit2.Response<Void>
+
+    @POST("api/merge_orders")
+    suspend fun masalariBirlestir(@Body request: MergeOrdersRequest): retrofit2.Response<MergeOrdersResponse>
 
     @POST("panic")
     suspend fun tetiklePanik(@Body request: Map<String, String>): retrofit2.Response<Void>
@@ -572,8 +601,23 @@ fun varsayilanKategorileriGetir(): List<Kategori> {
 }
 
 fun isFinishedOrder(adisyon: Adisyon): Boolean {
-    val s = adisyon.durum.trim().lowercase(Locale.ROOT)
-    return s in listOf("delivered", "completed", "closed", "cancelled", "canceled", "tamamlandı", "tamamlandi", "kapatıldı", "kapatildi", "unsupplied")
+    val finishedValues = listOf("delivered", "teslim edildi", "teslim_edildi", "completed", "closed", "cancelled", "canceled", "tamamlandı", "tamamlandi", "kapatıldı", "kapatildi", "unsupplied")
+    val isTgo = adisyon.platform.equals("trendyol", ignoreCase = true) ||
+        adisyon.musteriAdi.contains("(TGO)", ignoreCase = true) ||
+        !adisyon.packageStatus.isNullOrBlank() ||
+        !adisyon.tgoStatus.isNullOrBlank() ||
+        !adisyon.trendyolStatus.isNullOrBlank()
+    val candidates = listOfNotNull(
+        adisyon.durum,
+        adisyon.packageStatus,
+        adisyon.tgoStatus,
+        adisyon.trendyolStatus
+    ).map { it.trim().lowercase(Locale("tr", "TR")) }
+    for (s in candidates) {
+        if (s in finishedValues) return true
+        if (isTgo && (s.contains("deliver") || s.contains("teslim") || s.contains("tamamlan"))) return true
+    }
+    return false
 }
 
 fun normalizeLocalIp(ip: String): String {
@@ -1123,6 +1167,8 @@ fun AnaEkran() {
     }
     var siparisEkraniAcik by remember { mutableStateOf(false) }
     var raporEkraniAcik by remember { mutableStateOf(false) }
+    var masaBirlestirDialogAcik by remember { mutableStateOf(false) }
+    var masaBirlestirOnSecim by remember { mutableStateOf<String?>(null) }
     var aktifMasaAdi by remember { mutableStateOf<String?>(null) }
     var yeniSiparisOlusturmaNotu by remember { mutableStateOf("") }
     val taslakKalemler = remember { mutableStateListOf<SiparisKalemi>() }
@@ -1523,6 +1569,23 @@ fun AnaEkran() {
                             ) {
                                 androidx.compose.material3.Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
                             }
+                    } else if (siparisEkraniAcik && aktifMasaAdi == null && !raporEkraniAcik) {
+                        val webSayisi = aktifSiparisler.count { isWebOrder(it) }
+                        if (webSayisi >= 2) {
+                            TextButton(
+                                onClick = {
+                                    masaBirlestirOnSecim = null
+                                    masaBirlestirDialogAcik = true
+                                },
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .background(Color(0xFF2563EB), RoundedCornerShape(10.dp))
+                                    .height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                            ) {
+                                Text("🔗 Birleştir ($webSayisi)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = if (aktifMasaAdi != null || taslakKalemler.isNotEmpty()) Color(0xFF00C853) else Color.Black)
@@ -1738,10 +1801,17 @@ fun AnaEkran() {
                         }
                 }
             } else {
+                val webCount = aktifSiparisler.count { isWebOrder(it) }
                 LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(aktifSiparisler) { adisyon ->
                         AdisyonKarti(
                             adisyon = adisyon,
+                            birlestirClick = if (isWebOrder(adisyon) && webCount >= 2) {
+                                {
+                                    masaBirlestirOnSecim = adisyon.musteriAdi
+                                    masaBirlestirDialogAcik = true
+                                }
+                            } else null,
                             hazirlandiClick = {
                                 val yeniDurum = if (adisyon.durum == "prepared") "waiting" else "prepared"
                                 val index = aktifSiparisler.indexOfFirst { it.musteriAdi == adisyon.musteriAdi }
@@ -2160,6 +2230,204 @@ fun AnaEkran() {
                 },
                 dismissButton = {
                     TextButton(onClick = { siparisNotuDuzenlenecekAdisyon = null }) { Text("İptal", fontSize = 15.sp, color = Color.LightGray) }
+                }
+            )
+        }
+
+        if (masaBirlestirDialogAcik) {
+            val webSiparisleri = aktifSiparisler.filter { isWebOrder(it) }.sortedBy {
+                val isGrouped = (it.groupMembers?.size ?: 0) > 1
+                if (!hasTableEmoji(it) && !isGrouped) 0 else 1
+            }
+            val seciliAnahtarlar = remember(masaBirlestirOnSecim, masaBirlestirDialogAcik) {
+                mutableStateListOf<String>().apply {
+                    if (!masaBirlestirOnSecim.isNullOrBlank()) add(masaBirlestirOnSecim!!)
+                }
+            }
+            var ozelMasaAdi by remember(masaBirlestirDialogAcik) { mutableStateOf("") }
+            var birlestiriliyor by remember { mutableStateOf(false) }
+
+            val seciliSiparisler = webSiparisleri.filter { it.musteriAdi in seciliAnahtarlar }
+            val onizlemeUyeler = remember(seciliSiparisler) {
+                val kullanilan = mutableSetOf<String>()
+                fun benzersizIsim(temel: String): String {
+                    val b = temel.trim().ifEmpty { "Müşteri" }
+                    if (kullanilan.add(b.lowercase(Locale("tr", "TR")))) return b
+                    var n = 2
+                    while (!kullanilan.add("$b $n".lowercase(Locale("tr", "TR")))) n++
+                    return "$b $n"
+                }
+                val sonuc = mutableListOf<Pair<String, Int>>()
+                for (ord in seciliSiparisler) {
+                    val parsed = ord.kalemler.map { it to parseItemCustomerTag(it.notlar) }
+                    val hasTags = parsed.any { !it.second.customer.isNullOrBlank() }
+                    if (hasTags) {
+                        parsed.groupBy { it.second.customer ?: "Genel" }.forEach { (cust, list) ->
+                            sonuc.add(benzersizIsim(cust) to calcCustomerSubtotal(ord, cust, list.map { it.first }))
+                        }
+                    } else {
+                        val temiz = ord.musteriAdi
+                            .replace(Regex("\\s*\\(WEB\\)(\\s*\\(\\d+\\))?\\s*$", RegexOption.IGNORE_CASE), "")
+                            .replace(Regex("\\s*\\(\\d+\\s*kişi\\)\\s*$", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                        sonuc.add(benzersizIsim(temiz) to ord.toplamTutar)
+                    }
+                }
+                sonuc
+            }
+            val onizlemeToplam = seciliSiparisler.sumOf { it.toplamTutar }
+
+            AlertDialog(
+                onDismissRequest = { if (!birlestiriliyor) masaBirlestirDialogAcik = false },
+                containerColor = Color(0xFF1F1F23),
+                title = {
+                    Text("🔗 Web Masalarını Birleştir", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Emoji seçmeyen web siparişlerini tek yerde toplayın. Hesaplar fişte, TV'de ve kartta ayrı görünür.",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 12.sp
+                        )
+                        webSiparisleri.forEach { ord ->
+                            val secili = ord.musteriAdi in seciliAnahtarlar
+                            val isGrouped = (ord.groupMembers?.size ?: 0) > 1
+                            val rozetText = when {
+                                hasTableEmoji(ord) -> "${ord.tableEmoji} Emoji"
+                                isGrouped -> "Birleşik"
+                                else -> "Emojisiz"
+                            }
+                            val rozetRenk = if (!hasTableEmoji(ord) && !isGrouped) Color(0xFFF59E0B) else Color(0xFF38BDF8)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (secili) Color(0x332563EB) else Color(0x14FFFFFF))
+                                    .border(1.dp, if (secili) Color(0xFF3B82F6) else Color(0x22FFFFFF), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        if (secili) seciliAnahtarlar.remove(ord.musteriAdi) else seciliAnahtarlar.add(ord.musteriAdi)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(
+                                        checked = secili,
+                                        onCheckedChange = { checked ->
+                                            if (checked && !secili) seciliAnahtarlar.add(ord.musteriAdi)
+                                            else if (!checked && secili) seciliAnahtarlar.remove(ord.musteriAdi)
+                                        },
+                                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFF2563EB))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ord.musteriAdi, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .border(1.dp, rozetRenk.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(rozetText, color = rozetRenk, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            Text("Saat: ${ord.saat}", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                Text("${ord.toplamTutar} ₺", color = Color(0xFF86EFAC), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp))
+                            }
+                        }
+                        OutlinedTextField(
+                            value = ozelMasaAdi,
+                            onValueChange = { ozelMasaAdi = it },
+                            label = { Text("Özel masa adı (opsiyonel)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(color = Color.White, fontSize = 14.sp)
+                        )
+                        if (seciliSiparisler.size >= 2) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0x1810B981), RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color(0x5510B981), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("ÖNİZLEME (AYRI HESAPLAR)", color = Color(0xFF6EE7B7), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                onizlemeUyeler.forEach { (isim, tutar) ->
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("👤 $isim", color = Color(0xFFFDE68A), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("$tutar ₺", color = Color(0xFF86EFAC), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Divider(color = Color(0x33FFFFFF), modifier = Modifier.padding(vertical = 2.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("TOPLAM", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                                    Text("$onizlemeToplam ₺", color = Color(0xFF4ADE80), fontSize = 14.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = seciliSiparisler.size >= 2 && !birlestiriliyor,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
+                        onClick = {
+                            birlestiriliyor = true
+                            val orderIds = seciliSiparisler.mapNotNull { it.webOrderId ?: it.id }.filter { it.isNotBlank() }
+                            val customerNames = seciliSiparisler.map { it.musteriAdi }
+                            val req = MergeOrdersRequest(
+                                orderIds = orderIds,
+                                customerNames = customerNames,
+                                customName = ozelMasaAdi.trim().ifEmpty { null }
+                            )
+                            CoroutineScope(Dispatchers.IO).launch {
+                                val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
+                                val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
+                                val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
+                                val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
+                                val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
+                                var res: retrofit2.Response<MergeOrdersResponse>? = null
+                                try {
+                                    res = ApiClient.getApi(primaryIp, token).masalariBirlestir(req)
+                                } catch (_: Exception) { res = null }
+                                if ((res == null || !res.isSuccessful) && fallbackIp.isNotBlank()) {
+                                    try { res = ApiClient.getApi(fallbackIp, token).masalariBirlestir(req) } catch (_: Exception) {}
+                                }
+                                withContext(Dispatchers.Main) {
+                                    birlestiriliyor = false
+                                    val body = res?.body()
+                                    if (res != null && res.isSuccessful && body?.success == true && body.orders != null) {
+                                        aktifSiparisler.clear()
+                                        aktifSiparisler.addAll(body.orders)
+                                        hafiza.aktifMasalariKaydet(body.orders)
+                                        if (duzenlenenAdisyonIsmi != null && duzenlenenAdisyonIsmi in customerNames) {
+                                            aktifMasaAdi = null
+                                            taslakKalemler.clear()
+                                            duzenlenenAdisyonIsmi = null
+                                        }
+                                        masaBirlestirDialogAcik = false
+                                        Toast.makeText(context, "✅ Masalar birleştirildi!", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "❌ ${body?.error ?: "Birleştirme başarısız"}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (birlestiriliyor) "Birleştiriliyor..." else "Birleştir (${seciliSiparisler.size})", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !birlestiriliyor, onClick = { masaBirlestirDialogAcik = false }) {
+                        Text("İptal", color = Color.LightGray)
+                    }
                 }
             )
         }
@@ -3272,6 +3540,26 @@ private fun shouldAutoCollapseCard(adisyon: Adisyon): Boolean {
     }
 }
 
+private fun isWebOrder(adisyon: Adisyon): Boolean {
+    if (adisyon.platform.equals("web", ignoreCase = true)) return true
+    if (!adisyon.webOrderId.isNullOrBlank()) return true
+    if (adisyon.musteriAdi.contains("(WEB)", ignoreCase = true)) return true
+    if (adisyon.createdBy.equals("web", ignoreCase = true)) return true
+    return false
+}
+
+private fun hasTableEmoji(adisyon: Adisyon): Boolean {
+    return !adisyon.tableEmoji.isNullOrBlank()
+}
+
+private fun calcCustomerSubtotal(adisyon: Adisyon, custName: String, items: List<SiparisKalemi>): Int {
+    val rawSum = items.sumOf { it.fiyat * (it.quantity ?: 1).coerceAtLeast(1) }
+    val norm = custName.trim().lowercase(Locale("tr", "TR"))
+    val member = adisyon.groupMembers?.firstOrNull { it.name.trim().lowercase(Locale("tr", "TR")) == norm }
+    val disc = member?.discountTl ?: 0
+    return (rawSum - disc).coerceAtLeast(0)
+}
+
 @Composable
 fun AdisyonKarti(
     adisyon: Adisyon,
@@ -3285,7 +3573,8 @@ fun AdisyonKarti(
     masaIsmiDuzenleClick: () -> Unit = {},
     siparisNotuDuzenleClick: () -> Unit = {},
     durumDegistirClick: (String) -> Unit = {},
-    kalemDurumClick: (List<Int>, String) -> Unit = { _, _ -> }
+    kalemDurumClick: (List<Int>, String) -> Unit = { _, _ -> },
+    birlestirClick: (() -> Unit)? = null
 ) {
     val genisletilmisGruplar = remember { mutableStateMapOf<String, Boolean>() }
     val indexedKalemler = adisyon.kalemler.mapIndexed { idx, k -> idx to k }
@@ -3418,6 +3707,20 @@ fun AdisyonKarti(
                     }
                     Text(text = "${adisyon.musteriAdi} ${if (adisyon.saat.isNotBlank()) "(${adisyon.saat})" else ""}", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     IconButton(onClick = masaIsmiDuzenleClick, modifier = Modifier.size(28.dp)) { androidx.compose.material3.Icon(Icons.Default.Edit, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(16.dp)) }
+                    if (birlestirClick != null) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0x2E3B82F6))
+                                .border(1.dp, Color(0x733B82F6), RoundedCornerShape(7.dp))
+                                .clickable { birlestirClick() }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🔗", fontSize = 12.sp)
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(text = "${adisyon.toplamTutar} ₺", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color(0xFF4CAF50), modifier = Modifier.padding(start = 6.dp))
@@ -3618,6 +3921,7 @@ fun AdisyonKarti(
                     }
                 }
                 if (hasCustomerTags && custHeader.isNotBlank()) {
+                    val custSubtotal = calcCustomerSubtotal(adisyon, custHeader, custItems.map { it.second })
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3626,7 +3930,21 @@ fun AdisyonKarti(
                             .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        Text("👤 $custHeader", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("👤 $custHeader", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Box(
+                                modifier = Modifier
+                                    .background(Color(0x2922C55E), RoundedCornerShape(6.dp))
+                                    .border(1.dp, Color(0x5922C55E), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text("$custSubtotal ₺", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
                         contentBlock()
                     }
                 } else {

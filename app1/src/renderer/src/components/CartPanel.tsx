@@ -109,9 +109,35 @@ export default function CartPanel() {
       order_note: orderNote,
       time: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
       items: cart,
-      totalAmount: cartTotal
+      totalAmount: cartTotal,
+      groupMembers: isEditing ? orders[editingOrderIndex]?.groupMembers : undefined
     })
   }
+
+  const cartCustomerSubtotals = (() => {
+    const byCust = new Map<string, number>()
+    let hasTags = false
+    for (const item of cart) {
+      let n = String(item.notes || '').replace(/\[YENİ\]/g, '').trim()
+      const m = /^\[([^\]]+)\]/.exec(n)
+      if (m) hasTags = true
+      const key = m ? m[1].trim() : 'Genel'
+      const qty = Math.max(1, Number((item as any).quantity ?? (item as any).qty) || 1)
+      byCust.set(key, (byCust.get(key) || 0) + (Number(item.price) || 0) * qty)
+    }
+    if (!hasTags) return [] as Array<{ name: string; subtotal: number }>
+    const members = isEditing && Array.isArray(orders[editingOrderIndex]?.groupMembers)
+      ? orders[editingOrderIndex]!.groupMembers!
+      : []
+    const out: Array<{ name: string; subtotal: number }> = []
+    byCust.forEach((rawSum, name) => {
+      const norm = name.trim().toLocaleLowerCase('tr-TR')
+      const matched = members.find((m) => m && String(m.name || '').trim().toLocaleLowerCase('tr-TR') === norm)
+      const disc = Number(matched?.discountTl) || 0
+      out.push({ name, subtotal: Math.max(0, rawSum - disc) })
+    })
+    return out
+  })()
 
   const getCartItemStyle = (name: string) => {
     const n = name.toLocaleLowerCase('tr-TR')
@@ -189,6 +215,17 @@ export default function CartPanel() {
           )
         })}
       </div>
+
+      {cartCustomerSubtotals.length > 0 && (
+        <div className="cart-cust-breakdown">
+          {cartCustomerSubtotals.map((c, i) => (
+            <div key={i} className="cart-cust-row">
+              <span>👤 {c.name}</span>
+              <span>{c.subtotal} ₺</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="cart-total-box">
         <div className="cart-total-val">{cartTotal} ₺</div>

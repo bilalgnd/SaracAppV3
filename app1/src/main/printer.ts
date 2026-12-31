@@ -54,13 +54,24 @@ function getNextOrderNumber(): string {
   return '#' + String(dailyReceiptCounter).padStart(3, '0')
 }
 
+function parseReceiptCustTag(rawNotes?: string): { customer: string | null; cleanNote: string } {
+  let n = String(rawNotes || '')
+  n = n.replace(/\[YENİ\]/g, '').trim()
+  const m = /^\[([^\]]+)\]\s*(.*)$/.exec(n)
+  if (m) {
+    return { customer: m[1].trim(), cleanNote: m[2].trim() }
+  }
+  return { customer: null, cleanNote: n }
+}
+
 export async function printReceipt(
   customerName: string,
   time: string,
   items: any[],
   totalAmount: number,
   orderNote: string = "",
-  waiterName: string = ""
+  waiterName: string = "",
+  groupMembers?: any[]
 ): Promise<PrintResult> {
   const printerName = String(systemSettings["YAZICI_ADI"] || '').trim()
   if (!printerName) {
@@ -85,7 +96,7 @@ export async function printReceipt(
   return await new Promise<PrintResult>((resolve) => {
     printQueue.push(async () => {
       try {
-        const res = await printViaElectron(printerName, customerName, time, items, totalAmount, orderNote, waiterName, orderNo)
+        const res = await printViaElectron(printerName, customerName, time, items, totalAmount, orderNote, waiterName, orderNo, groupMembers)
         if (res.ok) {
           lastPrintSignature = signature
           lastPrintTime = Date.now()
@@ -229,7 +240,8 @@ async function printViaElectron(
   totalAmount: number,
   orderNote: string = "",
   waiterName: string = "",
-  orderNo: string = ""
+  orderNo: string = "",
+  groupMembers?: any[]
 ): Promise<PrintResult> {
   const is80mm = systemSettings["RECEIPT_PAPER_WIDTH"] === '80mm'
   const receiptWidth = is80mm ? '70mm' : '48mm'
@@ -469,6 +481,28 @@ async function printViaElectron(
             font-weight: 900;
             white-space: nowrap;
           }
+          .cust-section-head {
+            border-top: 1px solid #000;
+            border-bottom: 1px solid #000;
+            padding: 2px 4px;
+            margin-top: 7px;
+            font-size: ${baseFontSize}px;
+            font-weight: 900;
+            letter-spacing: 0.2px;
+          }
+          .cust-subtotal-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            margin-top: 4px;
+            margin-bottom: 4px;
+            padding-top: 2px;
+            border-top: 1px dotted #000;
+            font-size: ${baseFontSize}px;
+            font-weight: 800;
+            white-space: nowrap;
+          }
           .footer-text {
             text-align: center;
             font-size: ${baseFontSize}px;
@@ -500,33 +534,72 @@ async function printViaElectron(
           <hr class="divider"/>
     `
 
-    const groupedItems = (items || []).reduce((acc, k: any) => {
-      const key = `${k.name}|${k.portion || 'Standart'}|${k.notes || ''}`
-      if (!acc[key]) {
-        acc[key] = { ...k, count: 0, totalForGroup: 0 }
-      }
-      const qty = Number(k.quantity ?? k.qty) || 1
-      acc[key].count += qty
-      acc[key].totalForGroup += (Number(k.price) || 0) * (k.count ? 1 : qty)
-      return acc
-    }, {} as Record<string, any>)
+    const parsedReceiptItems = (items || []).map((k: any) => ({
+      raw: k,
+      parsed: parseReceiptCustTag(k?.notes)
+    }))
+    const hasCustGroups = parsedReceiptItems.some((x) => Boolean(x.parsed.customer))
 
-    Object.values(groupedItems).forEach((k: any) => {
-      const portionStr = k.portion && k.portion !== 'Standart'
-        ? ` <span class="item-portion">(${escapeHtml(k.portion)})</span>`
-        : ''
-      const countStr = k.count > 1 ? `${k.count}x ` : ''
-      html += `<div class="item-row">
-        <span class="item-name">${countStr}${escapeHtml(k.name)}${portionStr}</span>
-        <span class="item-price">${escapeHtml(formatTl(k.totalForGroup))}</span>
-      </div>`
-      if (k.notes) {
-        const cleanItemNote = String(k.notes).replace(/^not\s*:\s*/i, '').trim()
-        if (cleanItemNote) {
-          html += `<div class="item-note">Not: ${escapeHtml(cleanItemNote)}</div>`
+    const renderCollapsedReceiptRows = (entries: Array<{ raw: any; parsed: { customer: string | null; cleanNote: string } }>) => {
+      const groupedItems = entries.reduce((acc, entry) => {
+        const k = entry.raw
+        const cleanNote = entry.parsed.cleanNote
+        const key = `${k.name}|${k.portion || 'Standart'}|${cleanNote}`
+        if (!acc[key]) {
+          acc[key] = { ...k, cleanNote, count: 0, totalForGroup: 0 }
         }
+        const qty = Math.max(1, Number(k.quantity ?? k.qty) || 1)
+        acc[key].count += qty
+        acc[key].totalForGroup += (Number(k.price) || 0) * qty
+        return acc
+      }, {} as Record<string, any>)
+
+      let groupSum = 0
+      let rowsHtml = ''
+      Object.values(groupedItems).forEach((k: any) => {
+        groupSum += Number(k.totalForGroup) || 0
+        const portionStr = k.portion && k.portion !== 'Standart'
+          ? ` <span class="item-portion">(${escapeHtml(k.portion)})</span>`
+          : ''
+        const countStr = k.count > 1 ? `${k.count}x ` : ''
+        rowsHtml += `<div class="item-row">
+          <span class="item-name">${countStr}${escapeHtml(k.name)}${portionStr}</span>
+          <span class="item-price">${escapeHtml(formatTl(k.totalForGroup))}</span>
+        </div>`
+        if (k.cleanNote) {
+          const cleanItemNote = String(k.cleanNote).replace(/^not\s*:\s*/i, '').trim()
+          if (cleanItemNote) {
+            rowsHtml += `<div class="item-note">Not: ${escapeHtml(cleanItemNote)}</div>`
+          }
+        }
+      })
+      return { rowsHtml, groupSum }
+    }
+
+    if (hasCustGroups) {
+      const byCust = new Map<string, Array<{ raw: any; parsed: { customer: string | null; cleanNote: string } }>>()
+      for (const entry of parsedReceiptItems) {
+        const gKey = entry.parsed.customer || 'Genel'
+        if (!byCust.has(gKey)) byCust.set(gKey, [])
+        byCust.get(gKey)!.push(entry)
       }
-    })
+      const membersArr = Array.isArray(groupMembers) ? groupMembers : []
+      byCust.forEach((entries, custNameKey) => {
+        html += `<div class="cust-section-head">${escapeHtml(custNameKey)}</div>`
+        const { rowsHtml, groupSum } = renderCollapsedReceiptRows(entries)
+        html += rowsHtml
+        const ckNorm = custNameKey.trim().toLocaleLowerCase('tr-TR')
+        const matchedMember = membersArr.find((m: any) => m && String(m.name || '').trim().toLocaleLowerCase('tr-TR') === ckNorm)
+        const disc = Number(matchedMember?.discountTl) || 0
+        const custSubtotal = Math.max(0, groupSum - disc)
+        html += `<div class="cust-subtotal-row">
+          <span>${escapeHtml(custNameKey)} Hesap</span>
+          <span>${escapeHtml(formatTl(custSubtotal))}</span>
+        </div>`
+      })
+    } else {
+      html += renderCollapsedReceiptRows(parsedReceiptItems).rowsHtml
+    }
 
     const formattedTotal = Number(totalAmount || 0).toFixed(2).replace('.', ',')
 

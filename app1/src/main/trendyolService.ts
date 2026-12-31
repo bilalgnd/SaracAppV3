@@ -204,6 +204,119 @@ export function getTrendyolApiUrl(supplierId: string): string {
   return `https://api.tgoapis.com/integrator/order/meal/suppliers/${supplierId}/packages?packageStatuses=Created,Approved,Preparing,Picking,Invoiced,Shipped,Delivered,Cancelled&size=50`;
 }
 
+function formatTrendyolAddress(a: any): string {
+  if (!a || typeof a !== 'object') return '';
+
+  const normalize = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[,;:\s]+$/, '')
+      .trim();
+  const toTrLower = (val: string): string => val.toLocaleLowerCase('tr-TR');
+  const escapeRegex = (val: string): string => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const isPlaceholder = (val: string): boolean => {
+    if (!val) return true;
+    const lower = toTrLower(val);
+    return (
+      lower === 'tgo yemek' ||
+      lower === 'tgo' ||
+      lower === 'trendyol yemek' ||
+      lower === 'trendyol go' ||
+      lower === '-' ||
+      lower === '.' ||
+      lower === 'null' ||
+      lower === 'undefined'
+    );
+  };
+
+  let neighborhood = normalize(a.neighborhood);
+  if (isPlaceholder(neighborhood)) neighborhood = '';
+
+  let address1 = normalize(a.address1);
+  if (isPlaceholder(address1)) address1 = '';
+
+  let address2 = normalize(a.address2);
+  if (isPlaceholder(address2)) address2 = '';
+
+  // Mahalle bilgisinin address1 içinde veya başında tekrar etmesini engelle
+  if (neighborhood && address1) {
+    const nbLower = toTrLower(neighborhood);
+    const nbBaseLower = nbLower
+      .replace(/\b(mahallesi|mah\.?|mh\.?)\s*$/i, '')
+      .replace(/[.,;:\-]+$/g, '')
+      .trim();
+    const addr1Lower = toTrLower(address1);
+
+    const hasNeighborhoodWithSuffix =
+      nbBaseLower.length > 0 &&
+      new RegExp(`(^|[\\s,;/])${escapeRegex(nbBaseLower)}\\s+(mahallesi|mah\\.?|mh\\.?)($|[\\s.,;/])`).test(addr1Lower);
+
+    if (hasNeighborhoodWithSuffix) {
+      neighborhood = '';
+    } else if (addr1Lower === nbLower || (nbBaseLower && addr1Lower === nbBaseLower)) {
+      address1 = '';
+    } else if (nbBaseLower && addr1Lower.startsWith(nbBaseLower)) {
+      const streetTypeAfter =
+        /^(cad\.?|caddesi|cd\.?|sok\.?|sokak|sokağı|sokagi|sk\.?|blv\.?|bulv\.?|bulvarı|bulvari|bulvar|yolu|yol|meydanı|meydani|meydan|pasajı|pasaji|pasaj|sitesi|site|apt\.?|apartmanı|apartmani)\b/i;
+      const restOriginal = address1.slice(nbBaseLower.length);
+      const restTrimmed = restOriginal.trimStart();
+      const startsWithDelim = /^[,;:\-\/]/.test(restTrimmed);
+      const startsWithSpace = restOriginal.length > 0 && /^\s/.test(restOriginal);
+
+      if (startsWithDelim) {
+        address1 = restTrimmed.replace(/^[,;:\-\/\s]+/, '').trim();
+      } else if (startsWithSpace && restTrimmed && !streetTypeAfter.test(toTrLower(restTrimmed))) {
+        address1 = restTrimmed;
+      }
+    }
+  }
+
+  const addrParts: string[] = [];
+  if (neighborhood) addrParts.push(neighborhood);
+  if (address1) addrParts.push(address1);
+
+  const combinedSoFarLower = toTrLower(addrParts.join(', '));
+  if (address2 && !combinedSoFarLower.includes(toTrLower(address2))) {
+    addrParts.push(address2);
+  }
+
+  const baseLower = toTrLower(addrParts.join(', '));
+  const hasDetailInBase = (labelPattern: string, value: string): boolean => {
+    const valLower = toTrLower(value);
+    const re = new RegExp(`(^|[\\s,;/])(?:${labelPattern})\\.?\\s*:?\\s*${escapeRegex(valLower)}($|[\\s,;/])`);
+    return re.test(baseLower);
+  };
+
+  const apartmentNumber = normalize(a.apartmentNumber);
+  if (!isPlaceholder(apartmentNumber) && !hasDetailInBase('apt|apartman|bina|no', apartmentNumber)) {
+    addrParts.push(`Apt: ${apartmentNumber}`);
+  }
+
+  const doorNumber = normalize(a.doorNumber);
+  if (!isPlaceholder(doorNumber) && !hasDetailInBase('daire|kap[ıi]|d', doorNumber)) {
+    addrParts.push(`No: ${doorNumber}`);
+  }
+
+  const floor = normalize(a.floor);
+  if (!isPlaceholder(floor) && !hasDetailInBase('kat|k', floor)) {
+    addrParts.push(`Kat: ${floor}`);
+  }
+
+  const addressDescription = normalize(a.addressDescription);
+  if (!isPlaceholder(addressDescription) && !baseLower.includes(toTrLower(addressDescription))) {
+    addrParts.push(`Tarif: ${addressDescription}`);
+  }
+
+  const phone = normalize(a.phone);
+  if (!isPlaceholder(phone)) {
+    addrParts.push(`Tel: ${phone}`);
+  }
+
+  return addrParts.filter(Boolean).join(', ');
+}
+
 function transformTrendyolOrder(rawData: any): any {
   // Transform lines → items (same logic as processTgoRawData in MainPanel.tsx)
   const items: any[] = [];
@@ -244,19 +357,10 @@ function transformTrendyolOrder(rawData: any): any {
   // Build order note with customer note + address
   let finalNote = rawData.customerNote || '';
   if (rawData.address) {
-    const a = rawData.address;
-    const addrParts: string[] = [];
-    if (a.neighborhood) addrParts.push(a.neighborhood);
-    if (a.address1) addrParts.push(a.address1.trim());
-    if (a.address2) addrParts.push(a.address2.trim());
-    if (a.apartmentNumber) addrParts.push(`Apt: ${a.apartmentNumber}`);
-    if (a.doorNumber) addrParts.push(`No: ${a.doorNumber.trim()}`);
-    if (a.floor) addrParts.push(`Kat: ${a.floor}`);
-    if (a.addressDescription) addrParts.push(`Tarif: ${a.addressDescription}`);
-    if (a.phone) addrParts.push(`Tel: ${a.phone}`);
-
-    const addressStr = addrParts.filter(Boolean).join(', ');
-    finalNote = finalNote ? `${finalNote}\n[Adres: ${addressStr}]` : `[Adres: ${addressStr}]`;
+    const addressStr = formatTrendyolAddress(rawData.address);
+    if (addressStr) {
+      finalNote = finalNote ? `${finalNote}\n[Adres: ${addressStr}]` : `[Adres: ${addressStr}]`;
+    }
   }
 
   const customerName = rawData.customer

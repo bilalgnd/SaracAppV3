@@ -98,6 +98,119 @@ function PriceEditModal({ item, onClose }: { item: any, onClose: () => void }) {
   )
 }
 
+function formatTrendyolAddress(a: any): string {
+  if (!a || typeof a !== 'object') return '';
+
+  const normalize = (val: unknown): string =>
+    String(val ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[,;:\s]+$/, '')
+      .trim();
+  const toTrLower = (val: string): string => val.toLocaleLowerCase('tr-TR');
+  const escapeRegex = (val: string): string => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const isPlaceholder = (val: string): boolean => {
+    if (!val) return true;
+    const lower = toTrLower(val);
+    return (
+      lower === 'tgo yemek' ||
+      lower === 'tgo' ||
+      lower === 'trendyol yemek' ||
+      lower === 'trendyol go' ||
+      lower === '-' ||
+      lower === '.' ||
+      lower === 'null' ||
+      lower === 'undefined'
+    );
+  };
+
+  let neighborhood = normalize(a.neighborhood);
+  if (isPlaceholder(neighborhood)) neighborhood = '';
+
+  let address1 = normalize(a.address1);
+  if (isPlaceholder(address1)) address1 = '';
+
+  let address2 = normalize(a.address2);
+  if (isPlaceholder(address2)) address2 = '';
+
+  // Mahalle bilgisinin address1 içinde veya başında tekrar etmesini engelle
+  if (neighborhood && address1) {
+    const nbLower = toTrLower(neighborhood);
+    const nbBaseLower = nbLower
+      .replace(/\b(mahallesi|mah\.?|mh\.?)\s*$/i, '')
+      .replace(/[.,;:\-]+$/g, '')
+      .trim();
+    const addr1Lower = toTrLower(address1);
+
+    const hasNeighborhoodWithSuffix =
+      nbBaseLower.length > 0 &&
+      new RegExp(`(^|[\\s,;/])${escapeRegex(nbBaseLower)}\\s+(mahallesi|mah\\.?|mh\\.?)($|[\\s.,;/])`).test(addr1Lower);
+
+    if (hasNeighborhoodWithSuffix) {
+      neighborhood = '';
+    } else if (addr1Lower === nbLower || (nbBaseLower && addr1Lower === nbBaseLower)) {
+      address1 = '';
+    } else if (nbBaseLower && addr1Lower.startsWith(nbBaseLower)) {
+      const streetTypeAfter =
+        /^(cad\.?|caddesi|cd\.?|sok\.?|sokak|sokağı|sokagi|sk\.?|blv\.?|bulv\.?|bulvarı|bulvari|bulvar|yolu|yol|meydanı|meydani|meydan|pasajı|pasaji|pasaj|sitesi|site|apt\.?|apartmanı|apartmani)\b/i;
+      const restOriginal = address1.slice(nbBaseLower.length);
+      const restTrimmed = restOriginal.trimStart();
+      const startsWithDelim = /^[,;:\-\/]/.test(restTrimmed);
+      const startsWithSpace = restOriginal.length > 0 && /^\s/.test(restOriginal);
+
+      if (startsWithDelim) {
+        address1 = restTrimmed.replace(/^[,;:\-\/\s]+/, '').trim();
+      } else if (startsWithSpace && restTrimmed && !streetTypeAfter.test(toTrLower(restTrimmed))) {
+        address1 = restTrimmed;
+      }
+    }
+  }
+
+  const addrParts: string[] = [];
+  if (neighborhood) addrParts.push(neighborhood);
+  if (address1) addrParts.push(address1);
+
+  const combinedSoFarLower = toTrLower(addrParts.join(', '));
+  if (address2 && !combinedSoFarLower.includes(toTrLower(address2))) {
+    addrParts.push(address2);
+  }
+
+  const baseLower = toTrLower(addrParts.join(', '));
+  const hasDetailInBase = (labelPattern: string, value: string): boolean => {
+    const valLower = toTrLower(value);
+    const re = new RegExp(`(^|[\\s,;/])(?:${labelPattern})\\.?\\s*:?\\s*${escapeRegex(valLower)}($|[\\s,;/])`);
+    return re.test(baseLower);
+  };
+
+  const apartmentNumber = normalize(a.apartmentNumber);
+  if (!isPlaceholder(apartmentNumber) && !hasDetailInBase('apt|apartman|bina|no', apartmentNumber)) {
+    addrParts.push(`Apt: ${apartmentNumber}`);
+  }
+
+  const doorNumber = normalize(a.doorNumber);
+  if (!isPlaceholder(doorNumber) && !hasDetailInBase('daire|kap[ıi]|d', doorNumber)) {
+    addrParts.push(`No: ${doorNumber}`);
+  }
+
+  const floor = normalize(a.floor);
+  if (!isPlaceholder(floor) && !hasDetailInBase('kat|k', floor)) {
+    addrParts.push(`Kat: ${floor}`);
+  }
+
+  const addressDescription = normalize(a.addressDescription);
+  if (!isPlaceholder(addressDescription) && !baseLower.includes(toTrLower(addressDescription))) {
+    addrParts.push(`Tarif: ${addressDescription}`);
+  }
+
+  const phone = normalize(a.phone);
+  if (!isPlaceholder(phone)) {
+    addrParts.push(`Tel: ${phone}`);
+  }
+
+  return addrParts.filter(Boolean).join(', ');
+}
+
 const processTgoRawData = (rawData: any, currentOrders: any[], saveFn: any, setFn: any) => {
   try {
     const tgoItems: any[] = [];
@@ -136,19 +249,10 @@ const processTgoRawData = (rawData: any, currentOrders: any[], saveFn: any, setF
     }
     let finalNote = rawData ? (rawData.customerNote || '') : '';
     if (rawData && rawData.address) {
-      const a = rawData.address;
-      const addrParts: string[] = [];
-      if (a.neighborhood) addrParts.push(a.neighborhood);
-      if (a.address1) addrParts.push(a.address1.trim());
-      if (a.address2) addrParts.push(a.address2.trim());
-      if (a.apartmentNumber) addrParts.push(`Apt: ${a.apartmentNumber}`);
-      if (a.doorNumber) addrParts.push(`No: ${a.doorNumber.trim()}`);
-      if (a.floor) addrParts.push(`Kat: ${a.floor}`);
-      if (a.addressDescription) addrParts.push(`Tarif: ${a.addressDescription}`);
-      if (a.phone) addrParts.push(`Tel: ${a.phone}`);
-      
-      const addressStr = addrParts.filter(Boolean).join(', ');
-      finalNote = finalNote ? `${finalNote}\n[Adres: ${addressStr}]` : `[Adres: ${addressStr}]`;
+      const addressStr = formatTrendyolAddress(rawData.address);
+      if (addressStr) {
+        finalNote = finalNote ? `${finalNote}\n[Adres: ${addressStr}]` : `[Adres: ${addressStr}]`;
+      }
     }
 
     const tgoCustomerName = (rawData && rawData.customer)
@@ -291,6 +395,65 @@ export function formatOrderNote(note: string): string {
   return result.join('\n');
 }
 
+function parseCustTagFromNote(rawNotes?: string) {
+  let n = String(rawNotes || '')
+  const isNew = n.includes('[YENİ]')
+  n = n.replace(/\[YENİ\]/g, '').trim()
+  const m = /^\[([^\]]+)\]\s*(.*)$/.exec(n)
+  if (m) {
+    return { customer: m[1].trim(), cleanNote: m[2].trim(), isNew }
+  }
+  return { customer: null as string | null, cleanNote: n, isNew }
+}
+
+function isWebOrder(order: any): boolean {
+  if (!order) return false
+  if (String(order.platform || '').trim().toLowerCase() === 'web') return true
+  if (order.webOrderId) return true
+  if (String(order.customer_name || '').toUpperCase().includes('(WEB)')) return true
+  if (String(order.createdBy || '').trim().toLowerCase() === 'web') return true
+  return false
+}
+
+function hasTableEmoji(order: any): boolean {
+  return Boolean(order && String(order.tableEmoji || '').trim())
+}
+
+function getOrderUniqueKey(order: any, idx: number): string {
+  return String(order?.webOrderId || order?.id || `${order?.customer_name || 'ord'}::${idx}`)
+}
+
+function getCustomerSubtotals(order: any): Array<{ name: string; subtotal: number }> {
+  const items = Array.isArray(order?.items) ? order.items : []
+  const byCust = new Map<string, number>()
+  let hasTags = false
+  for (const it of items) {
+    const parsed = parseCustTagFromNote(it?.notes)
+    if (parsed.customer) hasTags = true
+    const key = parsed.customer || 'Genel'
+    const qty = Math.max(1, Number(it?.quantity ?? it?.qty) || 1)
+    const price = Number(it?.price) || 0
+    byCust.set(key, (byCust.get(key) || 0) + price * qty)
+  }
+  if (!hasTags) {
+    let cleanName = String(order?.customer_name || 'Müşteri').trim()
+    cleanName = cleanName.replace(/\s*\(WEB\)(\s*\(\d+\))?\s*$/i, '').replace(/\s*\(\d+\s*kişi\)\s*$/i, '').trim()
+    if (order?.tableEmoji && cleanName.startsWith(order.tableEmoji)) {
+      cleanName = cleanName.slice(order.tableEmoji.length).trim()
+    }
+    return [{ name: cleanName || 'Müşteri', subtotal: Number(order?.total_amount) || 0 }]
+  }
+  const members = Array.isArray(order?.groupMembers) ? order.groupMembers : []
+  const out: Array<{ name: string; subtotal: number }> = []
+  byCust.forEach((rawSum, custName) => {
+    const norm = custName.trim().toLocaleLowerCase('tr-TR')
+    const member = members.find((m: any) => m && String(m.name || '').trim().toLocaleLowerCase('tr-TR') === norm)
+    const disc = Number(member?.discountTl) || 0
+    out.push({ name: custName, subtotal: Math.max(0, rawSum - disc) })
+  })
+  return out
+}
+
 function TablesGrid() {
   const { orders, setEditingOrder, editingOrderIndex, setOrders, clearCart } = useStore()
   const longPressTimer = useRef<any>(null)
@@ -298,6 +461,7 @@ function TablesGrid() {
   const hasLongPressed = useRef(false)
   const startY = useRef(0)
   const [tgoOrderAction, setTgoOrderAction] = React.useState<any>(null)
+  const [mergeModalState, setMergeModalState] = React.useState<{ open: boolean; preselectedKey?: string }>({ open: false })
 
   React.useEffect(() => {
     if (!window.api || !window.api.onServerEvent) return;
@@ -368,9 +532,36 @@ function TablesGrid() {
     hasLongPressed.current = false
   }
 
+  const webOrdersList = orders
+    .map((order, idx) => ({ order, idx, key: getOrderUniqueKey(order, idx) }))
+    .filter(({ order }) => isWebOrder(order))
+  const canMergeWebOrders = webOrdersList.length >= 2
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10, gap: '10px' }}>
+        {webOrdersList.length >= 1 && (
+          <button
+            className="btn"
+            style={{
+              height: 40,
+              padding: '0 18px',
+              backgroundColor: canMergeWebOrders ? '#2563eb' : '#334155',
+              color: canMergeWebOrders ? '#fff' : '#94a3b8',
+              cursor: canMergeWebOrders ? 'pointer' : 'not-allowed',
+              opacity: canMergeWebOrders ? 1 : 0.7,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}
+            disabled={!canMergeWebOrders}
+            title={canMergeWebOrders ? 'Web siparişlerini tek masada birleştir' : 'Birleştirmek için en az 2 web siparişi gerekir'}
+            onClick={() => setMergeModalState({ open: true })}
+          >
+            🔗 Masa Birleştir {canMergeWebOrders ? `(${webOrdersList.length})` : ''}
+          </button>
+        )}
         <button className="btn btn-danger" style={{ height: 40, padding: '0 20px' }} onClick={handleDeleteAll}>
           Tümünü Sil
         </button>
@@ -461,7 +652,7 @@ function TablesGrid() {
               )}
               <div className="tc-header">
                 <div className="table-name">{order.customer_name}</div>
-                {(showTopStatusPill || hasCreatorPill) && (
+                {(showTopStatusPill || hasCreatorPill || (isWebOrder(order) && canMergeWebOrders)) && (
                   <div className="tc-meta-row">
                     {showTopStatusPill && (
                       <span
@@ -482,6 +673,21 @@ function TablesGrid() {
                       >
                         👤 {order.createdBy}
                       </span>
+                    )}
+                    {isWebOrder(order) && canMergeWebOrders && (
+                      <button
+                        type="button"
+                        className="tc-merge-icon-btn"
+                        title="Bu web siparişini başka masa ile birleştir"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onPointerUp={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setMergeModalState({ open: true, preselectedKey: getOrderUniqueKey(order, idx) })
+                        }}
+                      >
+                        🔗
+                      </button>
                     )}
                   </div>
                 )}
@@ -569,12 +775,19 @@ function TablesGrid() {
                     if (!byCust.has(gKey)) byCust.set(gKey, [])
                     byCust.get(gKey)!.push(row)
                   }
-                  return Array.from(byCust.entries()).map(([custName, rows], gi) => (
-                    <div key={gi} className="tc-cust-group">
-                      <div className="tc-cust-title">👤 {custName}</div>
-                      {rows.map((it, i) => renderRow(it, i))}
-                    </div>
-                  ))
+                  const custSubtotalMap = new Map(getCustomerSubtotals(order).map((c) => [c.name, c.subtotal]))
+                  return Array.from(byCust.entries()).map(([custName, rows], gi) => {
+                    const custSubtotal = custSubtotalMap.get(custName) ?? 0
+                    return (
+                      <div key={gi} className="tc-cust-group">
+                        <div className="tc-cust-title">
+                          <span>👤 {custName}</span>
+                          <span className="tc-cust-subtotal">{custSubtotal} ₺</span>
+                        </div>
+                        {rows.map((it, i) => renderRow(it, i))}
+                      </div>
+                    )
+                  })
                 })()}
               </div>
               {isEditing && <div className="tc-editing-hint">(Düzenleniyor)</div>}
@@ -617,6 +830,216 @@ function TablesGrid() {
       {tgoOrderAction && (
         <TgoStatusModal order={tgoOrderAction} onClose={() => setTgoOrderAction(null)} />
       )}
+      {mergeModalState.open && (
+        <MergeWebTablesModal
+          webEntries={webOrdersList}
+          preselectedKey={mergeModalState.preselectedKey}
+          onClose={() => setMergeModalState({ open: false })}
+          onMerged={(newOrders, mergedCustomerNames) => {
+            setOrders(newOrders)
+            if (editingOrderIndex !== null && orders[editingOrderIndex] && mergedCustomerNames.includes(orders[editingOrderIndex].customer_name)) {
+              clearCart()
+            }
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function MergeWebTablesModal({
+  webEntries,
+  preselectedKey,
+  onClose,
+  onMerged
+}: {
+  webEntries: Array<{ order: any; idx: number; key: string }>
+  preselectedKey?: string
+  onClose: () => void
+  onMerged: (orders: any[], mergedCustomerNames: string[]) => void
+}) {
+  const sortedEntries = React.useMemo(() => {
+    return [...webEntries].sort((a, b) => {
+      const aMerged = Boolean(a.order.isManualMerge || (Array.isArray(a.order.groupMembers) && a.order.groupMembers.length > 1))
+      const bMerged = Boolean(b.order.isManualMerge || (Array.isArray(b.order.groupMembers) && b.order.groupMembers.length > 1))
+      const aNoEmoji = !hasTableEmoji(a.order) && !aMerged ? 0 : 1
+      const bNoEmoji = !hasTableEmoji(b.order) && !bMerged ? 0 : 1
+      return aNoEmoji - bNoEmoji
+    })
+  }, [webEntries])
+
+  const [selectedKeys, setSelectedKeys] = React.useState<string[]>(() => (preselectedKey ? [preselectedKey] : []))
+  const [customName, setCustomName] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
+
+  const toggleKey = (key: string) => {
+    setSelectedKeys((prev) => prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key])
+  }
+
+  const selectedOrders = sortedEntries.filter((e) => selectedKeys.includes(e.key)).map((e) => e.order)
+  const previewMembers = React.useMemo(() => {
+    const used = new Set<string>()
+    const alloc = (base: string) => {
+      const b = (base || 'Müşteri').trim() || 'Müşteri'
+      if (!used.has(b.toLocaleLowerCase('tr-TR'))) {
+        used.add(b.toLocaleLowerCase('tr-TR'))
+        return b
+      }
+      let n = 2
+      while (used.has(`${b} ${n}`.toLocaleLowerCase('tr-TR'))) n++
+      const pick = `${b} ${n}`
+      used.add(pick.toLocaleLowerCase('tr-TR'))
+      return pick
+    }
+    const list: Array<{ name: string; subtotal: number }> = []
+    for (const o of selectedOrders) {
+      for (const c of getCustomerSubtotals(o)) {
+        list.push({ name: alloc(c.name), subtotal: c.subtotal })
+      }
+    }
+    return list
+  }, [selectedOrders])
+
+  const previewTotal = selectedOrders.reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0)
+
+  const handleMerge = async () => {
+    if (selectedOrders.length < 2 || submitting) return
+    setSubmitting(true)
+    try {
+      const orderIds = selectedOrders.map((o) => String(o.webOrderId || o.id || '')).filter(Boolean)
+      const customerNames = selectedOrders.map((o) => String(o.customer_name || '')).filter(Boolean)
+      const res = await window.api.mergeOrders({
+        orderIds,
+        customerNames,
+        customName: customName.trim() || undefined
+      })
+      if (res && res.success && Array.isArray(res.orders)) {
+        onMerged(res.orders, customerNames)
+        customAlert(`Masalar birleştirildi! (${selectedOrders.length} sipariş • ${previewTotal} ₺)`, 'success')
+        onClose()
+      } else {
+        customAlert(res?.error || 'Masalar birleştirilemedi.', 'error')
+      }
+    } catch (e: any) {
+      customAlert('Birleştirme hatası: ' + (e?.message || e), 'error')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div
+      style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}
+      onClick={onClose}
+    >
+      <div
+        style={{ backgroundColor: 'var(--bg-panel)', padding: 24, borderRadius: 14, width: '92%', maxWidth: 500, maxHeight: '85vh', display: 'flex', flexDirection: 'column', gap: 14, border: '1px solid rgba(59,130,246,0.4)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h2 style={{ margin: 0, fontSize: 19, color: '#fff' }}>🔗 Web Masalarını Birleştir</h2>
+          <button type="button" onClick={onClose} style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: 18, cursor: 'pointer' }}>✖</button>
+        </div>
+
+        <div style={{ fontSize: 12.5, color: '#9ca3af', lineHeight: 1.4 }}>
+          Emoji seçmeyen (veya ayrı gelen) web siparişlerini tek masada toplayın. Her müşterinin hesabı fişte, TV&apos;de ve kartta ayrı görünür.
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', maxHeight: 280, paddingRight: 4 }}>
+          {sortedEntries.map(({ order, key }) => {
+            const checked = selectedKeys.includes(key)
+            const isGrouped = Boolean(order.isManualMerge || (Array.isArray(order.groupMembers) && order.groupMembers.length > 1))
+            const badgeText = hasTableEmoji(order) ? `${order.tableEmoji} Emoji` : (isGrouped ? 'Birleşik' : 'Emojisiz')
+            const badgeColor = (!hasTableEmoji(order) && !isGrouped) ? '#f59e0b' : '#38bdf8'
+            return (
+              <label
+                key={key}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  cursor: 'pointer',
+                  backgroundColor: checked ? 'rgba(37,99,235,0.22)' : 'rgba(255,255,255,0.04)',
+                  border: `1px solid ${checked ? '#3b82f6' : 'rgba(255,255,255,0.1)'}`
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleKey(key)}
+                    style={{ width: 18, height: 18, accentColor: '#2563eb', cursor: 'pointer' }}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ color: '#fff', fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {order.customer_name}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, fontSize: 11 }}>
+                      <span style={{ color: badgeColor, fontWeight: 700, border: `1px solid ${badgeColor}66`, borderRadius: 999, padding: '0 6px' }}>
+                        {badgeText}
+                      </span>
+                      <span style={{ color: '#9ca3af' }}>Saat: {order.time}</span>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ color: '#86efac', fontWeight: 800, fontSize: 15, whiteSpace: 'nowrap' }}>
+                  {order.total_amount} ₺
+                </div>
+              </label>
+            )
+          })}
+        </div>
+
+        <input
+          type="text"
+          className="cart-input"
+          placeholder="Özel masa adı (opsiyonel, örn: Bahçe 2)"
+          value={customName}
+          onChange={(e) => setCustomName(e.target.value)}
+          style={{ width: '100%', padding: '10px 12px', fontSize: 14 }}
+        />
+
+        {selectedOrders.length >= 2 && (
+          <div style={{ backgroundColor: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.35)', borderRadius: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, color: '#6ee7b7', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 2 }}>
+              Önizleme (Ayrı Hesaplar)
+            </div>
+            {previewMembers.map((m, i) => (
+              <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5, color: '#fde68a', fontWeight: 700 }}>
+                <span>👤 {m.name}</span>
+                <span style={{ color: '#86efac' }}>{m.subtotal} ₺</span>
+              </div>
+            ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, color: '#fff', fontWeight: 900, borderTop: '1px dashed rgba(255,255,255,0.2)', paddingTop: 6, marginTop: 4 }}>
+              <span>TOPLAM</span>
+              <span style={{ color: '#4ade80' }}>{previewTotal} ₺</span>
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+          <button className="btn" style={{ backgroundColor: '#424242', padding: '10px 18px' }} onClick={onClose}>
+            İptal
+          </button>
+          <button
+            className="btn"
+            style={{
+              backgroundColor: selectedOrders.length >= 2 ? '#2563eb' : '#334155',
+              color: '#fff',
+              padding: '10px 20px',
+              fontWeight: 800,
+              cursor: selectedOrders.length >= 2 && !submitting ? 'pointer' : 'not-allowed'
+            }}
+            disabled={selectedOrders.length < 2 || submitting}
+            onClick={handleMerge}
+          >
+            {submitting ? 'Birleştiriliyor...' : `Birleştir (${selectedOrders.length})`}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

@@ -113,6 +113,14 @@ export const webApi = {
       await axios.post(`${getBaseUrl()}/api/sync_orders`, orders);
     } catch (e) {}
   },
+  mergeOrders: async (payload: { orderIds?: string[]; customerNames?: string[]; customName?: string; tableEmoji?: string }) => {
+    try {
+      const res = await axios.post(`${getBaseUrl()}/api/merge_orders`, payload || {});
+      return res.data;
+    } catch (e: any) {
+      return { success: false, error: e?.response?.data?.error || e?.message || 'Birleştirme başarısız' };
+    }
+  },
   saveSettings: async (_settings: any) => {},
   printReceipt: async (data: any) => {
     try {
