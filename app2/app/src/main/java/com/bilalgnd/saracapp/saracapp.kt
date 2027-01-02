@@ -641,15 +641,22 @@ fun getNextMasaAdi(aktifSiparisler: List<Adisyon>): String {
     return "Masa $no"
 }
 
+private val sonKapatilanMasalar = java.util.concurrent.ConcurrentHashMap<String, Long>()
+private const val KAPATILAN_MASA_KORUMA_MS = 12_000L
+
 fun birlestirAktifSiparisler(gelenListe: List<Adisyon>, hafiza: HafizaYoneticisi): List<Adisyon> {
+    val nowMs = System.currentTimeMillis()
+    sonKapatilanMasalar.entries.removeIf { (_, ts) -> (nowMs - ts) > KAPATILAN_MASA_KORUMA_MS }
+    val yeniKapatilanlar = sonKapatilanMasalar.keys.toSet()
+
     val bekleyenEylemler = hafiza.cevrimdisiEylemleriGetir()
     val bekleyenSiparisler = bekleyenEylemler.filter { it.type == "siparis" && it.adisyon != null }.map { it.adisyon!! }
     val bekleyenIptaller = bekleyenEylemler.filter { it.type == "hesapKapat" }.mapNotNull { it.customerName }.toSet()
     val bekleyenDurumlar = bekleyenEylemler.filter { it.type == "update_status" && it.customerName != null && it.status != null }.associate { it.customerName!! to it.status!! }
 
-    // 1. Sunucudan veya yerelden gelen siparişlerden bitmiş/teslim edilmiş veya iptal edilmiş olanları filtrele
+    // 1. Sunucudan veya yerelden gelen siparişlerden bitmiş/teslim edilmiş, iptal edilmiş veya az önce kapatılmış olanları filtrele
     val sonuc = gelenListe.filter { 
-        it.musteriAdi !in bekleyenIptaller && !isFinishedOrder(it) 
+        it.musteriAdi !in bekleyenIptaller && it.musteriAdi !in yeniKapatilanlar && !isFinishedOrder(it) 
     }.toMutableList()
 
     // 2. Durum güncellemelerini uygula
@@ -697,7 +704,7 @@ suspend fun senkronizeEtCevrimdisiEylemler(
         val normalizedLocal = normalizeLocalIp(localIp)
         val normalizedCloud = cloudIp.trim().ifEmpty { "https://sarac.bilalgnd.shop" }
 
-        val primaryIp = if (isLanMode && normalizedLocal.isNotBlank()) normalizedLocal else (if (normalizedLocal.isNotBlank()) normalizedLocal else normalizedCloud)
+        val primaryIp = if (isLanMode && normalizedLocal.isNotBlank()) normalizedLocal else normalizedCloud
         val fallbackIp = if (primaryIp == normalizedLocal) normalizedCloud else (if (normalizedLocal.isNotBlank()) normalizedLocal else "")
 
         var activeApi = ApiClient.getApi(primaryIp, tokenParam)
@@ -1667,6 +1674,7 @@ fun AnaEkran() {
                                             isUpdated = isDuzenleme
                                         )
 
+                                        sonKapatilanMasalar.remove(adisyon.musteriAdi)
                                         if (isDuzenleme) {
                                             val idx = aktifSiparisler.indexOfFirst { it.musteriAdi == duzenlenenAdisyonIsmi }
                                             if (idx != -1) {
@@ -1683,7 +1691,7 @@ fun AnaEkran() {
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
 
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                         // Formu sıfırla
@@ -1824,7 +1832,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                         var res: retrofit2.Response<Void>? = null
@@ -1853,7 +1861,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
                                         var res: retrofit2.Response<Void>? = null
                                         try {
@@ -1897,7 +1905,7 @@ fun AnaEkran() {
                                             val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                             val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                             val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                            val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                            val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                             val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
                                             var res: retrofit2.Response<Void>? = null
                                             try {
@@ -1916,6 +1924,7 @@ fun AnaEkran() {
                                 }
                             },
                             tamamlandiClick = {
+                                sonKapatilanMasalar[adisyon.musteriAdi] = System.currentTimeMillis()
                                 aktifSiparisler.removeAll { it.musteriAdi == adisyon.musteriAdi }
                                 hafiza.aktifMasalariKaydet(aktifSiparisler)
                                 if (aktifMasaAdi == adisyon.musteriAdi) {
@@ -1928,7 +1937,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                         var res: retrofit2.Response<Void>? = null
@@ -1954,6 +1963,7 @@ fun AnaEkran() {
                                     yeniKalemler.remove(silinmekIstenenKalem)
 
                                     if (yeniKalemler.isEmpty()) {
+                                        sonKapatilanMasalar[adisyon.musteriAdi] = System.currentTimeMillis()
                                         aktifSiparisler.removeAt(orderIndex)
                                         hafiza.aktifMasalariKaydet(aktifSiparisler)
                                         if (aktifMasaAdi == adisyon.musteriAdi) {
@@ -1966,7 +1976,7 @@ fun AnaEkran() {
                                                 val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                                 val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                                 val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                                val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                                val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                                 val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                                 var res: retrofit2.Response<Void>? = null
@@ -1992,7 +2002,7 @@ fun AnaEkran() {
                                                 val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                                 val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                                 val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                                val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                                val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                                 val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                                 var res: retrofit2.Response<Void>? = null
@@ -2096,7 +2106,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
 
                                         var res: retrofit2.Response<Void>? = null
@@ -2153,7 +2163,7 @@ fun AnaEkran() {
                                         val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                         val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                         val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                        val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                         val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
                                         var res: retrofit2.Response<Void>? = null
                                         try {
@@ -2208,7 +2218,7 @@ fun AnaEkran() {
                                     val localIp = normalizeLocalIp(hafiza.kasaYerelIpOku())
                                     val cloudIp = hafiza.kasaIpOku().trim().ifEmpty { "https://sarac.bilalgnd.shop" }
                                     val token = hafiza.kasaTokenOku().ifEmpty { "123456" }
-                                    val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else (if (localIp.isNotBlank()) localIp else cloudIp)
+                                    val primaryIp = if (isLanMode && localIp.isNotBlank()) localIp else cloudIp
                                     val fallbackIp = if (primaryIp == localIp) cloudIp else (if (localIp.isNotBlank()) localIp else "")
                                     var res: retrofit2.Response<Void>? = null
                                     try {
@@ -2404,9 +2414,10 @@ fun AnaEkran() {
                                     birlestiriliyor = false
                                     val body = res?.body()
                                     if (res != null && res.isSuccessful && body?.success == true && body.orders != null) {
+                                        val birlestirilmis = birlestirAktifSiparisler(body.orders, hafiza)
                                         aktifSiparisler.clear()
-                                        aktifSiparisler.addAll(body.orders)
-                                        hafiza.aktifMasalariKaydet(body.orders)
+                                        aktifSiparisler.addAll(birlestirilmis)
+                                        hafiza.aktifMasalariKaydet(birlestirilmis)
                                         if (duzenlenenAdisyonIsmi != null && duzenlenenAdisyonIsmi in customerNames) {
                                             aktifMasaAdi = null
                                             taslakKalemler.clear()

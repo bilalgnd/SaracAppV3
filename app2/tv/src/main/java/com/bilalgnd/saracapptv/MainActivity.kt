@@ -100,6 +100,10 @@ class MainActivity : Activity() {
     private var isUsingLocalFailover = false
     private var triedCloudFallback = false
     private var lastLoadHadError = false
+    private var hasLoadedPageSuccessfully = false
+    private var consecutiveCloudFailures = 0
+    private var consecutiveCloudSuccesses = 0
+    private var wasOffline = false
     private var isFatalFallbackActive = false
     private var lastBackPressTime: Long = 0
 
@@ -342,6 +346,10 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!lastLoadHadError) {
+                        hasLoadedPageSuccessfully = true
+                        consecutiveCloudFailures = 0
+                        wasOffline = false
+                        try { view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT } catch (_: Throwable) {}
                         errorOverlay?.visibility = View.GONE
                         if (!isUsingLocalFailover) {
                             updateStatusBadge("Bulut (Online)", "#4CAF50", autoHide = true)
@@ -393,18 +401,48 @@ class MainActivity : Activity() {
 
     private fun handleMainFrameLoadFailure(failingUrl: String) {
         lastLoadHadError = true
+        if (hasLoadedPageSuccessfully) {
+            wasOffline = true
+            updateStatusBadge("Bağlantı koptu, bekleniyor...", "#FF9800")
+            return
+        }
         if (!isUsingLocalFailover) {
             if (!triedCloudFallback && failingUrl.startsWith(cloudPrimaryUrl)) {
                 triedCloudFallback = true
                 loadWebUrl(cloudFallbackUrl)
             } else {
-                tryLocalFailover()
+                tryLocalFailoverWithCacheFallback()
             }
         } else {
             updateStatusBadge("Yerel Kasa Ulaşılamıyor", "#F44336")
             if (!isDiscovering.get()) {
                 discoverKasaAndLoad()
             }
+        }
+    }
+
+    private fun tryLocalFailoverWithCacheFallback() {
+        val cachedLocalIp = prefs.getString("kasa_local_ip", "") ?: ""
+        if (cachedLocalIp.isNotEmpty()) {
+            ioExecutor.execute {
+                val reachable = isPortOpen(cachedLocalIp, 3005, 800)
+                mainHandler.post {
+                    if (isFinishing || isDestroyed || hasLoadedPageSuccessfully) return@post
+                    if (reachable) {
+                        isUsingLocalFailover = true
+                        updateStatusBadge("Yerel Wi-Fi ($cachedLocalIp)", "#FFB300")
+                        loadWebUrl("http://$cachedLocalIp:3005/tv-sarac")
+                    } else {
+                        try { webView?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK } catch (_: Throwable) {}
+                        updateStatusBadge("Çevrimdışı — önbellek yükleniyor", "#FF9800")
+                        loadWebUrl(cloudPrimaryUrl)
+                    }
+                }
+            }
+        } else {
+            try { webView?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK } catch (_: Throwable) {}
+            updateStatusBadge("Çevrimdışı — önbellek yükleniyor", "#FF9800")
+            discoverKasaAndLoad()
         }
     }
 
@@ -587,18 +625,44 @@ class MainActivity : Activity() {
             try {
                 if (isFinishing || isDestroyed) return@scheduleWithFixedDelay
                 val cloudOnline = checkUrlReachable(cloudHealthUrl)
+                val savedLocalIp = if (!cloudOnline) (prefs.getString("kasa_local_ip", "") ?: "") else ""
+                val localReachable = if (!cloudOnline && savedLocalIp.isNotEmpty()) isPortOpen(savedLocalIp, 3005, 800) else false
                 mainHandler.post {
                     if (isFinishing || isDestroyed) return@post
                     if (cloudOnline) {
+                        consecutiveCloudFailures = 0
+                        consecutiveCloudSuccesses++
                         TvUpdater.checkIfDue(this)
-                    }
-                    if (cloudOnline && isUsingLocalFailover) {
-                        isUsingLocalFailover = false
-                        triedCloudFallback = false
-                        updateStatusBadge("Bulut (Online)", "#4CAF50", autoHide = true)
-                        loadWebUrl(cloudPrimaryUrl)
-                    } else if (!cloudOnline && !isUsingLocalFailover) {
-                        tryLocalFailover()
+                        if (isUsingLocalFailover) {
+                            if (consecutiveCloudSuccesses >= 2) {
+                                isUsingLocalFailover = false
+                                triedCloudFallback = false
+                                wasOffline = false
+                                updateStatusBadge("Bulut (Online)", "#4CAF50", autoHide = true)
+                                loadWebUrl(cloudPrimaryUrl)
+                            }
+                        } else if (!hasLoadedPageSuccessfully) {
+                            loadWebUrl(cloudPrimaryUrl)
+                        } else if (wasOffline) {
+                            wasOffline = false
+                            updateStatusBadge("Bulut (Online)", "#4CAF50", autoHide = true)
+                            try {
+                                webView?.evaluateJavascript(
+                                    "if(window.onTvNetworkRecovered)window.onTvNetworkRecovered();",
+                                    null
+                                )
+                            } catch (_: Throwable) {}
+                        }
+                    } else {
+                        consecutiveCloudSuccesses = 0
+                        consecutiveCloudFailures++
+                        wasOffline = true
+                        if (!isUsingLocalFailover) {
+                            updateStatusBadge("Wi-Fi/Bulut koptu (tampon aktif)", "#FF9800")
+                            if (consecutiveCloudFailures >= 4 && localReachable) {
+                                tryLocalFailover()
+                            }
+                        }
                     }
                 }
             } catch (_: Throwable) {}

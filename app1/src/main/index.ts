@@ -422,7 +422,7 @@ function mergeSelectedOrdersInList(
     isManualMerge: true,
     items: mergedItems,
     total_amount: totalAmount,
-    status: lowestStatusOrder.status || 'waiting',
+    status: lowestStatusRank === 0 ? 'preparing' : (lowestStatusOrder.status || 'preparing'),
     time: earliestTime || new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }),
     order_note: [...commonNoteTokens, ...custNoteTokens].join(' | '),
     createdBy: primary.createdBy || 'Web',
@@ -1123,9 +1123,9 @@ function startLocalApi() {
           data: { customerName: cname, totalAmount: amount }
         });
 
-        // Async sync to cloud if online
-        axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { timeout: 4000 }).catch(() => {});
-        axios.post(`${CLOUD_URL}/close_bill`, { customer_name: cname }, { timeout: 4000 }).catch(() => {});
+        // Async sync to cloud if online: close_bill tek başına relay'de kapatıp yayınlar; sadece başarısız olursa sync_orders fallback çalışır
+        axios.post(`${CLOUD_URL}/close_bill`, { customer_name: cname }, { timeout: 4000 })
+          .catch(() => axios.post(`${CLOUD_URL}/api/sync_orders`, activeOrders, { timeout: 4000 }).catch(() => {}));
       }
       res.json({ success: true });
     } catch (e: any) {
